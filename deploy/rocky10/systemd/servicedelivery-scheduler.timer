@@ -1,0 +1,10 @@
+[Unit]
+Description=Run ServiceDelivery Scheduler every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=servicedelivery-scheduler.service
+
+[Install]
+WantedBy=timers.target

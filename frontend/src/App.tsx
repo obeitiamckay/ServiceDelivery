@@ -2,16 +2,20 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   CheckCircle2,
-  Clock,
   Inbox,
   Layers,
-  Network,
+  LayoutGrid,
   Settings,
-  Ticket,
+  Shield,
   Wand2,
 } from "lucide-react";
 import { es } from "./i18n/es";
 import { SetupWizard } from "./components/SetupWizard";
+import { TicketBoard } from "./components/TicketBoard";
+import { ServiceCatalogPortal } from "./components/ServiceCatalogPortal";
+import { RoleManager } from "./components/RoleManager";
+import { AnalyticsDashboard } from "./components/AnalyticsDashboard";
+import { AlertPopups } from "./components/AlertPopups";
 
 interface HealthInfo {
   status: string;
@@ -30,15 +34,36 @@ interface SystemInfo {
   setup_completed: boolean;
 }
 
+interface CatalogSummary {
+  id: string;
+  slug: string;
+  name: string;
+  department_code: string;
+}
+
+type ActiveView = "dashboard" | "tickets" | "catalog" | "wizard" | "roles" | "analytics";
+
 export function App() {
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
-  const [activeView, setActiveView] = useState<"dashboard" | "wizard">("dashboard");
+  const [catalogs, setCatalogs] = useState<CatalogSummary[]>([]);
+  const [selectedCatalogId, setSelectedCatalogId] = useState<string>("");
+  const [activeView, setActiveView] = useState<ActiveView>("dashboard");
 
-  const refreshSystemInfo = () => {
+  const refreshData = () => {
     fetch("/api/v1/system/info")
       .then((r) => (r.ok ? r.json() : null))
       .then(setSystemInfo)
+      .catch(() => null);
+
+    fetch("/api/v1/catalogs")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((rows: CatalogSummary[]) => {
+        setCatalogs(rows);
+        if (rows.length > 0 && !selectedCatalogId) {
+          setSelectedCatalogId(rows[0].id);
+        }
+      })
       .catch(() => null);
   };
 
@@ -47,15 +72,16 @@ export function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then(setHealth)
       .catch(() => null);
-
-    refreshSystemInfo();
+    refreshData();
   }, []);
 
   return (
     <div className="flex min-h-screen bg-white text-slate-900">
+      <AlertPopups />
+
       {/* Sidebar */}
       <aside className="flex w-64 flex-col border-r border-slate-200/80 bg-[#FAFAFC] px-4 py-5">
-        <div className="mb-6 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-2xs">
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-2xs">
           <div className="flex items-center gap-2.5">
             <div className="gradient-primary flex h-7 w-7 items-center justify-center rounded-lg text-xs font-bold text-white">
               SD
@@ -73,25 +99,37 @@ export function App() {
           <Layers className="h-4 w-4 text-slate-400" />
         </div>
 
+        {catalogs.length > 0 && (
+          <select
+            value={selectedCatalogId}
+            onChange={(e) => setSelectedCatalogId(e.target.value)}
+            className="mb-4 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+          >
+            {catalogs.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.department_code})
+              </option>
+            ))}
+          </select>
+        )}
+
         <nav className="flex-1 space-y-1 text-sm">
           {[
             { label: es.nav.inbox, icon: Inbox, view: "dashboard" as const },
-            { label: es.nav.tickets, icon: Ticket, view: "dashboard" as const },
+            { label: es.nav.tickets, icon: Layers, view: "tickets" as const },
+            { label: "Catálogo de Servicios", icon: LayoutGrid, view: "catalog" as const },
             { label: es.nav.wizard, icon: Wand2, view: "wizard" as const },
-            { label: es.nav.slaShifts, icon: Clock, view: "dashboard" as const },
-            { label: es.nav.activeDirectory, icon: Network, view: "dashboard" as const },
-            { label: es.nav.analytics, icon: Activity, view: "dashboard" as const },
+            { label: "Roles e Intermedios", icon: Shield, view: "roles" as const },
+            { label: es.nav.analytics, icon: Activity, view: "analytics" as const },
           ].map((item) => {
             const Icon = item.icon;
-            const isActive =
-              (item.view === "wizard" && activeView === "wizard") ||
-              (item.label === es.nav.inbox && activeView === "dashboard");
+            const isActive = activeView === item.view;
             return (
               <button
                 key={item.label}
                 type="button"
                 onClick={() => setActiveView(item.view)}
-                className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left font-medium transition ${
+                className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left font-medium transition ${
                   isActive
                     ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80"
                     : "text-slate-600 hover:bg-white/70 hover:text-slate-900"
@@ -107,7 +145,7 @@ export function App() {
         <button
           type="button"
           onClick={() => setActiveView("wizard")}
-          className="mt-4 flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-white hover:text-slate-900"
+          className="mt-4 flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-white hover:text-slate-900"
         >
           <Settings className="h-4 w-4 text-slate-400" />
           {es.nav.settings}
@@ -132,14 +170,30 @@ export function App() {
           </button>
         </header>
 
-        {activeView === "wizard" ? (
+        {activeView === "wizard" && (
           <SetupWizard
             onActivated={() => {
-              refreshSystemInfo();
+              refreshData();
               setActiveView("dashboard");
             }}
           />
-        ) : (
+        )}
+
+        {activeView === "roles" && <RoleManager />}
+
+        {activeView === "tickets" && selectedCatalogId && (
+          <TicketBoard catalogId={selectedCatalogId} />
+        )}
+
+        {activeView === "catalog" && selectedCatalogId && (
+          <ServiceCatalogPortal catalogId={selectedCatalogId} />
+        )}
+
+        {activeView === "analytics" && selectedCatalogId && (
+          <AnalyticsDashboard catalogId={selectedCatalogId} />
+        )}
+
+        {activeView === "dashboard" && (
           <section className="grid gap-4 md:grid-cols-3">
             <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs">
               <div className="mb-2 flex items-center justify-between">

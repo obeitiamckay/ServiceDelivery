@@ -1,0 +1,6 @@
+# Least-privilege sudoers rules for web-triggered maintenance by Admin Global
+servicedelivery ALL=(root) NOPASSWD: /usr/bin/systemctl restart servicedelivery-api
+servicedelivery ALL=(root) NOPASSWD: /usr/bin/systemctl restart servicedelivery-scheduler.timer
+servicedelivery ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx
+servicedelivery ALL=(root) NOPASSWD: /opt/servicedelivery/scripts/upgrade-rocky10.sh
+servicedelivery ALL=(root) NOPASSWD: /opt/servicedelivery/scripts/backup-db.sh

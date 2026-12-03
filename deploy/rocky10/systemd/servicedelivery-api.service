@@ -1,0 +1,17 @@
+[Unit]
+Description=ServiceDelivery ITSM FastAPI Backend
+After=network.target postgresql-17.service
+Wants=postgresql-17.service
+
+[Service]
+Type=simple
+User=servicedelivery
+Group=servicedelivery
+WorkingDirectory=/opt/servicedelivery/backend
+EnvironmentFile=/etc/servicedelivery/servicedelivery.env
+ExecStart=/opt/servicedelivery/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 4
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

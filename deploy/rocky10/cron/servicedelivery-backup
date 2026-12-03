@@ -1,0 +1,2 @@
+# Daily PostgreSQL 17 backup at 02:00 AM with 14-day retention
+0 2 * * * root /opt/servicedelivery/scripts/backup-db.sh >> /var/log/servicedelivery/backup.log 2>&1
