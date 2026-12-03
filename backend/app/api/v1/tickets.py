@@ -21,6 +21,7 @@ from app.services.automation_service import AutomationService
 from app.services.media_storage import MediaStorageService, MediaTooLargeError
 from app.services.ticket_service import (
     InvalidTicketTransitionError,
+    MissingRequiredTriageFieldsError,
     TechnicianCannotCloseError,
     TicketService,
     compute_sla_flag,
@@ -279,10 +280,66 @@ def transition_ticket_status(
     except TechnicianCannotCloseError as exc:
         db.rollback()
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except MissingRequiredTriageFieldsError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(exc), "missing_fields": exc.missing_fields},
+        ) from exc
     except InvalidTicketTransitionError as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _serialize_ticket(updated)
+
+
+class TicketTriageRequest(BaseModel):
+    category_id: uuid.UUID | None = None
+    priority_code: str | None = None
+    assignee_id: uuid.UUID | None = None
+    custom_fields: dict[str, Any] | None = None
+
+
+class TriageRulesRequest(BaseModel):
+    required_on_triage: list[str] = Field(default_factory=list)
+
+
+@router.patch("/tickets/{ticket_id}/triage")
+def triage_ticket(
+    ticket_id: uuid.UUID,
+    payload: TicketTriageRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    updated = TicketService(db).triage_ticket(
+        ticket,
+        actor=current_user,
+        category_id=payload.category_id,
+        priority_code=payload.priority_code,
+        assignee_id=payload.assignee_id,
+        custom_fields=payload.custom_fields,
+    )
+    db.commit()
+    return _serialize_ticket(updated)
+
+
+@router.put("/catalogs/{catalog_id}/triage-rules")
+def update_triage_rules(
+    catalog_id: uuid.UUID,
+    payload: TriageRulesRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    from app.db.models import ServiceCatalog
+
+    cat = db.scalar(select(ServiceCatalog).where(ServiceCatalog.id == catalog_id))
+    if cat is None:
+        raise HTTPException(status_code=404, detail="Catálogo no encontrado")
+    cat.config = {**(cat.config or {}), "required_on_triage": payload.required_on_triage}
+    db.commit()
+    return {"catalog_id": str(cat.id), "required_on_triage": payload.required_on_triage}
 
 
 @router.post("/tickets/{ticket_id}/resolution-action")

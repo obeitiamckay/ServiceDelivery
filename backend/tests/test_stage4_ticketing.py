@@ -258,3 +258,61 @@ def test_full_lifecycle_timing_tech_close_block_and_media_attachment(db):
     )
     svc.transition_status(t_cancel, target_status_code="cancelado", actor=tech)
     assert t_cancel.excluded_from_stats is True
+
+
+def test_parameterizable_required_triage_fields(db):
+    client, admin_headers, cat_id, requester, tech, _ = _setup_catalog_and_users(db)
+
+    # Parameterize required fields during Service Delivery triage
+    r_cfg = client.put(
+        f"/api/v1/catalogs/{cat_id}/triage-rules",
+        headers=admin_headers,
+        json={"required_on_triage": ["category_id", "assignee_id", "impacto_negocio"]},
+    )
+    assert r_cfg.status_code == 200
+
+    cat_item = client.post(
+        f"/api/v1/catalogs/{cat_id}/categories",
+        json={"name": "Redes"},
+    ).json()
+
+    t = TicketService(db).create_ticket(
+        catalog_id=cat_id,
+        ticket_type="incidente",
+        title="Sin internet",
+        description="Falla general",
+        requester=requester,
+    )
+    db.commit()
+
+    # Transition without category_id/assignee_id/custom field is blocked (422)
+    bad = client.post(
+        f"/api/v1/tickets/{t.id}/transition",
+        headers=admin_headers,
+        json={"status_code": "en_progreso"},
+    )
+    assert bad.status_code == 422
+    assert set(bad.json()["detail"]["missing_fields"]) == {
+        "category_id",
+        "assignee_id",
+        "impacto_negocio",
+    }
+
+    # Complete triage fields -> transition succeeds
+    client.patch(
+        f"/api/v1/tickets/{t.id}/triage",
+        headers=admin_headers,
+        json={
+            "category_id": cat_item["id"],
+            "priority_code": "alta",
+            "assignee_id": str(tech.id),
+            "custom_fields": {"impacto_negocio": "Alto"},
+        },
+    )
+    ok = client.post(
+        f"/api/v1/tickets/{t.id}/transition",
+        headers=admin_headers,
+        json={"status_code": "en_progreso"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["status_code"] == "en_progreso"

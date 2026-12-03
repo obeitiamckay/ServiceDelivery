@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     CatalogSchedule,
     LifecycleAuditEvent,
+    ServiceCatalog,
     Ticket,
     TicketComment,
     TicketPriority,
@@ -25,6 +26,12 @@ class TechnicianCannotCloseError(PermissionError):
 
 class InvalidTicketTransitionError(ValueError):
     pass
+
+
+class MissingRequiredTriageFieldsError(ValueError):
+    def __init__(self, missing_fields: list[str]) -> None:
+        self.missing_fields = missing_fields
+        super().__init__("Campos obligatorios faltantes: " + ", ".join(missing_fields))
 
 
 class TicketNotFoundError(LookupError):
@@ -220,6 +227,81 @@ class TicketService:
         self.db.flush()
         return ticket
 
+    def triage_ticket(
+        self,
+        ticket: Ticket,
+        *,
+        actor: User,
+        category_id: uuid.UUID | None = None,
+        priority_code: str | None = None,
+        assignee_id: uuid.UUID | None = None,
+        custom_fields: dict[str, Any] | None = None,
+    ) -> Ticket:
+        prev = {
+            "category_id": str(ticket.category_id) if ticket.category_id else None,
+            "priority_code": ticket.priority_code,
+            "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
+        }
+        if category_id is not None:
+            ticket.category_id = category_id
+        if priority_code is not None:
+            ticket.priority_code = priority_code
+            prio = self.db.scalar(
+                select(TicketPriority).where(
+                    TicketPriority.catalog_id == ticket.catalog_id,
+                    TicketPriority.code == priority_code,
+                )
+            )
+            if prio:
+                ticket.sla_target_minutes = prio.resolution_target_minutes
+        if assignee_id is not None:
+            ticket.assignee_id = assignee_id
+        if custom_fields:
+            ticket.custom_fields = {**(ticket.custom_fields or {}), **custom_fields}
+
+        self.db.add(
+            LifecycleAuditEvent(
+                catalog_id=ticket.catalog_id,
+                entity_type="ticket",
+                entity_id=str(ticket.id),
+                event_type="ticket.triaged",
+                actor_id=str(actor.id),
+                actor_name=actor.display_name,
+                previous_state=prev,
+                new_state={
+                    "category_id": str(ticket.category_id) if ticket.category_id else None,
+                    "priority_code": ticket.priority_code,
+                    "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
+                },
+            )
+        )
+        self.db.flush()
+        return ticket
+
+    def _validate_required_triage_fields(self, ticket: Ticket) -> None:
+        catalog = self.db.scalar(
+            select(ServiceCatalog).where(ServiceCatalog.id == ticket.catalog_id)
+        )
+        required_fields: list[str] = (
+            (catalog.config or {}).get("required_on_triage", []) if catalog else []
+        )
+        if not required_fields:
+            return
+        missing: list[str] = []
+        for field in required_fields:
+            if field == "category_id" and ticket.category_id is None:
+                missing.append("category_id")
+            elif field == "assignee_id" and ticket.assignee_id is None:
+                missing.append("assignee_id")
+            elif field == "priority_code" and not ticket.priority_code:
+                missing.append("priority_code")
+            elif field not in ("category_id", "assignee_id", "priority_code"):
+                val = (ticket.custom_fields or {}).get(field)
+                if val is None or val == "":
+                    missing.append(field)
+        if missing:
+            raise MissingRequiredTriageFieldsError(missing)
+
     def transition_status(
         self,
         ticket: Ticket,
@@ -236,6 +318,10 @@ class TicketService:
 
         prev_status_code = ticket.status_code
         prev_status = self._get_status(ticket.catalog_id, prev_status_code)
+
+        # Enforce parameterizable required triage fields when moving into active work/resolution
+        if target_status_code in ("en_progreso", "resuelto"):
+            self._validate_required_triage_fields(ticket)
 
         # Strict rule: technician cannot close a ticket when status requires end-user close
         if (
