@@ -671,6 +671,141 @@ class SharepointLink(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class CmdbAssetType(Base):
+    """Parameterizable CMDB asset type with dynamic field schema (red, licencia, etc.)."""
+
+    __tablename__ = "cmdb_asset_types"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    fields_schema: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+
+
+class CmdbAsset(Base):
+    """CMDB Configuration Item linked to AD computers/rooms and Oracle ERP REST."""
+
+    __tablename__ = "cmdb_assets"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    asset_tag: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    asset_type_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="activo"
+    )  # 'activo' | 'mantenimiento' | 'retirado'
+    serial_number: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    erp_external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    ad_computer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ad_computers.id", ondelete="SET NULL"), nullable=True
+    )
+    ad_room_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ad_rooms.id", ondelete="SET NULL"), nullable=True
+    )
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class AssetTicketLink(Base):
+    __tablename__ = "asset_ticket_links"
+
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cmdb_assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class ErpRestConfig(Base):
+    """Oracle ERP REST API configuration for syncing CMDB asset statuses."""
+
+    __tablename__ = "erp_rest_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False, default="Oracle ERP REST")
+    base_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    auth_type: Mapped[str] = mapped_column(String(32), nullable=False, default="bearer")
+    auth_token: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    status_mapping: Mapped[dict[str, str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: {
+            "activo": "IN_SERVICE",
+            "mantenimiento": "IN_MAINTENANCE",
+            "retirado": "RETIRED",
+        },
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
+class ProblemRecord(Base):
+    """Problem management record (PRB-0001) linking recurring incidents & root cause."""
+
+    __tablename__ = "problem_records"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    problem_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    root_cause: Mapped[str | None] = mapped_column(Text, nullable=True)
+    workaround: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="investigando")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProblemTicketLink(Base):
+    __tablename__ = "problem_ticket_links"
+
+    problem_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("problem_records.id", ondelete="CASCADE"), primary_key=True
+    )
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class ChangeRequest(Base):
+    """Change management record (CHG-0001) with implementation/rollback plans & CAB approval."""
+
+    __tablename__ = "change_requests"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    change_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    change_type: Mapped[str] = mapped_column(String(32), nullable=False, default="normal")
+    implementation_plan: Mapped[str] = mapped_column(Text, nullable=False)
+    rollback_plan: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="solicitado"
+    )  # 'solicitado' | 'aprobado_cab' | 'implementado' | 'rechazado'
+    approved_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+
 
 
 
