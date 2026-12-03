@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.api.v1.parameterization import router as parameterization_router
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.services.catalog_service import CatalogLimitReachedError, CatalogService
@@ -17,6 +18,7 @@ from app.services.media_storage import (
 )
 
 router = APIRouter()
+router.include_router(parameterization_router)
 
 
 class CatalogCreateRequest(BaseModel):

@@ -61,6 +61,24 @@ class ServiceCatalog(Base):
     )
 
     media_objects: Mapped[list["MediaObject"]] = relationship(back_populates="catalog")
+    schedule: Mapped["CatalogSchedule | None"] = relationship(
+        back_populates="catalog", uselist=False, cascade="all, delete-orphan"
+    )
+    statuses: Mapped[list["TicketStatus"]] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan"
+    )
+    priorities: Mapped[list["TicketPriority"]] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan"
+    )
+    categories: Mapped[list["TicketCategory"]] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan"
+    )
+    dynamic_fields: Mapped[list["DynamicField"]] = relationship(
+        back_populates="catalog", cascade="all, delete-orphan"
+    )
+    wizard_progress: Mapped["WizardProgress | None"] = relationship(
+        back_populates="catalog", uselist=False, cascade="all, delete-orphan"
+    )
 
 
 class MediaObject(Base):
@@ -103,3 +121,140 @@ class LifecycleAuditEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )
+
+
+class CatalogSchedule(Base):
+    """Weekly working hours and holiday calendar per service catalog."""
+
+    __tablename__ = "catalog_schedules"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("service_catalogs.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    timezone: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="America/Mexico_City"
+    )
+    weekly_hours: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
+    holidays: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    catalog: Mapped["ServiceCatalog"] = relationship(back_populates="schedule")
+
+
+class TicketStatus(Base):
+    """Parameterizable lifecycle status with SLA clock behavior and follow-up thresholds."""
+
+    __tablename__ = "ticket_statuses"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    color: Mapped[str] = mapped_column(String(20), nullable=False, default="#7C3AED")
+    # 'running' | 'paused' | 'stopped' | 'excluded'
+    clock_behavior: Mapped[str] = mapped_column(String(20), nullable=False)
+    # 'time_to_assign' | 'active_handling' | 'wait_user' | 'wait_vendor' | 'resolution_pending' | 'none'
+    tracks_metric: Mapped[str] = mapped_column(String(32), nullable=False, default="none")
+    followup_trigger_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    auto_close_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    require_end_user_close: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_terminal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    catalog: Mapped["ServiceCatalog"] = relationship(back_populates="statuses")
+
+
+class TicketPriority(Base):
+    """Parameterizable priority levels with response/resolution targets per catalog."""
+
+    __tablename__ = "ticket_priorities"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    level: Mapped[int] = mapped_column(Integer, nullable=False, default=2)
+    color: Mapped[str] = mapped_column(String(20), nullable=False, default="#F97316")
+    response_target_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    resolution_target_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+
+    catalog: Mapped["ServiceCatalog"] = relationship(back_populates="priorities")
+
+
+class TicketCategory(Base):
+    """Parameterizable category/subcategory tree per catalog."""
+
+    __tablename__ = "ticket_categories"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ticket_categories.id", ondelete="CASCADE"), nullable=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    catalog: Mapped["ServiceCatalog"] = relationship(back_populates="categories")
+
+
+class DynamicField(Base):
+    """Parameterizable custom fields & Active Directory attribute mappings per catalog."""
+
+    __tablename__ = "dynamic_fields"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    field_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(150), nullable=False)
+    # 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'date' | 'checkbox' | 'media' | 'ad_attribute'
+    field_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    ad_attribute_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    options: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    is_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    show_on_portal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    catalog: Mapped["ServiceCatalog"] = relationship(back_populates="dynamic_fields")
+
+
+class WizardProgress(Base):
+    """Tracks foolproof 6-step setup wizard state per service catalog."""
+
+    __tablename__ = "wizard_progress"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("service_catalogs.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    current_step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    completed_steps: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list)
+    ldap_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending"
+    )  # 'pending' | 'tested' | 'deferred_local'
+    ldap_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+    catalog: Mapped["ServiceCatalog"] = relationship(back_populates="wizard_progress")
+
