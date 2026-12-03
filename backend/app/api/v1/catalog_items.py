@@ -1,0 +1,258 @@
+import secrets
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.v1.tickets import _detect_client_ip, _detect_device_name, _serialize_ticket
+from app.core.security import get_current_user, require_permission
+from app.db.models import (
+    EmailOutbox,
+    InAppNotification,
+    LifecycleAuditEvent,
+    ServiceCatalogItem,
+    SharepointLink,
+    Ticket,
+    TicketApproval,
+    User,
+)
+from app.db.session import get_db
+from app.services.ticket_service import TicketService
+
+router = APIRouter()
+
+
+class CatalogItemCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=150)
+    description: str | None = None
+    icon_name: str = "laptop"
+    requires_approval: bool = False
+    default_priority_code: str = "media"
+    estimated_sla_label: str = "4 horas"
+    form_schema: list[dict[str, Any]] = Field(default_factory=list)
+    sort_order: int = 0
+
+
+class ServiceRequestCreate(BaseModel):
+    title: str | None = None
+    description: str = Field(min_length=2)
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class SharepointLinkCreate(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    url: str = Field(min_length=5, max_length=512)
+    description: str | None = None
+
+
+@router.get("/catalogs/{catalog_id}/items")
+def list_catalog_items(
+    catalog_id: uuid.UUID, db: Session = Depends(get_db)
+) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(ServiceCatalogItem)
+            .where(
+                ServiceCatalogItem.catalog_id == catalog_id,
+                ServiceCatalogItem.is_active.is_(True),
+            )
+            .order_by(ServiceCatalogItem.sort_order.asc())
+        )
+    )
+    return [
+        {
+            "id": str(i.id),
+            "name": i.name,
+            "description": i.description,
+            "icon_name": i.icon_name,
+            "requires_approval": i.requires_approval,
+            "default_priority_code": i.default_priority_code,
+            "estimated_sla_label": i.estimated_sla_label,
+            "form_schema": i.form_schema,
+        }
+        for i in rows
+    ]
+
+
+@router.post("/catalogs/{catalog_id}/items", status_code=status.HTTP_201_CREATED)
+def create_catalog_item(
+    catalog_id: uuid.UUID,
+    payload: CatalogItemCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    item = ServiceCatalogItem(catalog_id=catalog_id, **payload.model_dump())
+    db.add(item)
+    db.commit()
+    return {
+        "id": str(item.id),
+        "name": item.name,
+        "requires_approval": item.requires_approval,
+    }
+
+
+@router.post("/catalog-items/{item_id}/request", status_code=status.HTTP_201_CREATED)
+def request_catalog_item(
+    item_id: uuid.UUID,
+    payload: ServiceRequestCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    item = db.scalar(select(ServiceCatalogItem).where(ServiceCatalogItem.id == item_id))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Servicio no encontrado")
+
+    client_ip = _detect_client_ip(request)
+    device_name = _detect_device_name(request, client_ip)
+    svc = TicketService(db)
+    ticket = svc.create_ticket(
+        catalog_id=item.catalog_id,
+        ticket_type="solicitud",
+        title=payload.title or f"Solicitud: {item.name}",
+        description=payload.description,
+        requester=current_user,
+        priority_code=item.default_priority_code,
+        client_ip=client_ip,
+        device_name=device_name,
+        custom_fields={"service_item_id": str(item.id), **payload.custom_fields},
+    )
+
+    approval_info = None
+    if item.requires_approval and current_user.manager_user_id:
+        manager = db.scalar(select(User).where(User.id == current_user.manager_user_id))
+        if manager is not None:
+            token = secrets.token_urlsafe(24)
+            approval = TicketApproval(
+                ticket_id=ticket.id,
+                approver_id=manager.id,
+                status="pending",
+                approval_token=token,
+            )
+            db.add(approval)
+            db.flush()
+
+            approve_url = f"/api/v1/public/approvals/{token}?decision=approved"
+            reject_url = f"/api/v1/public/approvals/{token}?decision=rejected"
+            if manager.email:
+                db.add(
+                    EmailOutbox(
+                        catalog_id=item.catalog_id,
+                        ticket_id=ticket.id,
+                        to_addresses=[manager.email],
+                        subject=f"Aprobación requerida [{ticket.ticket_number}]: {item.name}",
+                        body_text=(
+                            f"{current_user.display_name} solicitó '{item.name}'.\n"
+                            f"Aprobar: {approve_url}\nRechazar: {reject_url}"
+                        ),
+                        template_code="manager_approval_request",
+                    )
+                )
+            db.add(
+                InAppNotification(
+                    catalog_id=item.catalog_id,
+                    ticket_id=ticket.id,
+                    recipient_user_id=manager.id,
+                    alert_type="approval_pending",
+                    severity="info",
+                    title=f"Aprobación pendiente: {ticket.ticket_number}",
+                    message=f"{current_user.display_name} solicita {item.name}.",
+                    cycle_key=str(approval.id),
+                )
+            )
+            approval_info = {
+                "id": str(approval.id),
+                "approver_upn": manager.upn,
+                "status": "pending",
+                "approval_token": token,
+            }
+
+    db.commit()
+    res = _serialize_ticket(ticket)
+    res["approval"] = approval_info
+    return res
+
+
+@router.post("/public/approvals/{approval_token}")
+def decide_approval_by_email_link(
+    approval_token: str,
+    decision: Literal["approved", "rejected"] = Query(...),
+    comment: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    approval = db.scalar(
+        select(TicketApproval).where(TicketApproval.approval_token == approval_token)
+    )
+    if approval is None:
+        raise HTTPException(status_code=404, detail="Enlace de aprobación inválido")
+    if approval.status != "pending":
+        raise HTTPException(status_code=409, detail="Esta solicitud ya fue dictaminada")
+
+    ticket = db.scalar(select(Ticket).where(Ticket.id == approval.ticket_id))
+    approver = db.scalar(select(User).where(User.id == approval.approver_id))
+    if ticket is None or approver is None:
+        raise HTTPException(status_code=404, detail="Ticket o aprobador no encontrado")
+
+    now = datetime.now(timezone.utc)
+    approval.status = decision
+    approval.decision_comment = comment
+    approval.decided_at = now
+
+    db.add(
+        LifecycleAuditEvent(
+            catalog_id=ticket.catalog_id,
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+            event_type=f"ticket.approval_{decision}",
+            actor_id=str(approver.id),
+            actor_name=approver.display_name,
+            new_state={"decision": decision, "comment": comment},
+            occurred_at=now,
+        )
+    )
+
+    if decision == "rejected":
+        TicketService(db).transition_status(
+            ticket, target_status_code="cancelado", actor=approver, now=now
+        )
+
+    db.commit()
+    return {
+        "ticket_number": ticket.ticket_number,
+        "approval_status": approval.status,
+        "ticket_status": ticket.status_code,
+    }
+
+
+@router.get("/catalogs/{catalog_id}/sharepoint-links")
+def list_sharepoint_links(
+    catalog_id: uuid.UUID, db: Session = Depends(get_db)
+) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(SharepointLink).where(
+                SharepointLink.catalog_id == catalog_id, SharepointLink.is_active.is_(True)
+            )
+        )
+    )
+    return [
+        {"id": str(r.id), "title": r.title, "url": r.url, "description": r.description}
+        for r in rows
+    ]
+
+
+@router.post("/catalogs/{catalog_id}/sharepoint-links", status_code=status.HTTP_201_CREATED)
+def create_sharepoint_link(
+    catalog_id: uuid.UUID,
+    payload: SharepointLinkCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    link = SharepointLink(catalog_id=catalog_id, **payload.model_dump())
+    db.add(link)
+    db.commit()
+    return {"id": str(link.id), "title": link.title, "url": link.url}

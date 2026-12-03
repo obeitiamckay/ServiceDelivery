@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.ad import router as ad_router
 from app.api.v1.auth_rbac import router as auth_rbac_router
 from app.api.v1.automation import router as automation_router
+from app.api.v1.catalog_items import router as catalog_items_router
 from app.api.v1.email_channels import router as email_router
 from app.api.v1.parameterization import router as parameterization_router
 from app.api.v1.tickets import router as tickets_router
@@ -29,6 +30,7 @@ router.include_router(ad_router)
 router.include_router(tickets_router)
 router.include_router(automation_router)
 router.include_router(email_router)
+router.include_router(catalog_items_router)
 
 
 class CatalogCreateRequest(BaseModel):
