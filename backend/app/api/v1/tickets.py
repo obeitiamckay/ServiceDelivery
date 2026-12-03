@@ -17,6 +17,7 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
+from app.services.automation_service import AutomationService
 from app.services.media_storage import MediaStorageService, MediaTooLargeError
 from app.services.ticket_service import (
     InvalidTicketTransitionError,
@@ -165,6 +166,7 @@ def create_ticket(
         device_name=device_name,
         custom_fields=payload.custom_fields,
     )
+    AutomationService(db).run_rules(catalog_id, "on_create", ticket)
     db.commit()
     return _serialize_ticket(ticket)
 
