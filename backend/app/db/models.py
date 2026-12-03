@@ -805,6 +805,30 @@ class ChangeRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ScheduledReport(Base):
+    """Parameterizable scheduled KPI reports sent automatically by email."""
+
+    __tablename__ = "scheduled_reports"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    frequency: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="weekly"
+    )  # 'daily' | 'weekly' | 'monthly'
+    export_format: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="pdf"
+    )  # 'pdf' | 'xlsx'
+    recipients: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    filters: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+
 
 
 
