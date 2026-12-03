@@ -1,0 +1,145 @@
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.db.session import get_db
+from app.services.catalog_service import CatalogLimitReachedError, CatalogService
+from app.services.media_storage import (
+    MediaNotFoundError,
+    MediaStorageService,
+    MediaTooLargeError,
+)
+
+router = APIRouter()
+
+
+class CatalogCreateRequest(BaseModel):
+    slug: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9-]+$")
+    name: str = Field(min_length=2, max_length=150)
+    department_code: str = Field(min_length=1, max_length=64)
+    description: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/health")
+def health_check(db: Session = Depends(get_db)) -> dict[str, Any]:
+    pg_version = db.execute(text("SELECT version()")).scalar_one()
+    settings = get_settings()
+    return {
+        "status": "ok",
+        "app": settings.app_name,
+        "version": settings.app_version,
+        "database": "postgresql",
+        "database_version": pg_version,
+    }
+
+
+@router.get("/system/info")
+def system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
+    svc = CatalogService(db)
+    sys_settings = svc.get_or_create_system_settings()
+    db.commit()
+    catalogs = svc.list_catalogs()
+    return {
+        "organization_name": sys_settings.organization_name,
+        "language_mode": sys_settings.language_mode,
+        "default_language": sys_settings.default_language,
+        "max_catalogs": sys_settings.max_catalogs,
+        "active_catalog_count": len(catalogs),
+        "setup_completed": sys_settings.setup_completed,
+        "branding": sys_settings.branding,
+    }
+
+
+@router.get("/catalogs")
+def list_catalogs(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    svc = CatalogService(db)
+    return [
+        {
+            "id": str(c.id),
+            "slug": c.slug,
+            "name": c.name,
+            "department_code": c.department_code,
+            "description": c.description,
+            "is_active": c.is_active,
+            "wizard_completed": c.wizard_completed,
+        }
+        for c in svc.list_catalogs()
+    ]
+
+
+@router.post("/catalogs", status_code=status.HTTP_201_CREATED)
+def create_catalog(payload: CatalogCreateRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    svc = CatalogService(db)
+    try:
+        catalog = svc.create_catalog(
+            slug=payload.slug,
+            name=payload.name,
+            department_code=payload.department_code,
+            description=payload.description,
+            config=payload.config,
+        )
+        db.commit()
+    except CatalogLimitReachedError as exc:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {
+        "id": str(catalog.id),
+        "slug": catalog.slug,
+        "name": catalog.name,
+        "department_code": catalog.department_code,
+    }
+
+
+@router.post("/media/upload", status_code=status.HTTP_201_CREATED)
+def upload_media(
+    file: UploadFile = File(...),
+    catalog_id: uuid.UUID | None = Form(default=None),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    storage = MediaStorageService(db)
+    try:
+        media = storage.store_stream(
+            file.file,
+            filename=file.filename or "evidencia.bin",
+            mime_type=file.content_type or "application/octet-stream",
+            catalog_id=catalog_id,
+        )
+        db.commit()
+    except MediaTooLargeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)
+        ) from exc
+    return {
+        "id": str(media.id),
+        "filename": media.filename,
+        "mime_type": media.mime_type,
+        "size_bytes": media.size_bytes,
+        "sha256": media.sha256,
+    }
+
+
+@router.get("/media/{media_id}")
+def download_media(media_id: uuid.UUID, db: Session = Depends(get_db)) -> StreamingResponse:
+    storage = MediaStorageService(db)
+    try:
+        media = storage.get_metadata(media_id)
+    except MediaNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    return StreamingResponse(
+        storage.iter_chunks(media),
+        media_type=media.mime_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{media.filename}"',
+            "Content-Length": str(media.size_bytes),
+            "X-Content-SHA256": media.sha256,
+        },
+    )
