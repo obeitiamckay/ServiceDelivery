@@ -1,0 +1,243 @@
+import uuid
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.security import (
+    create_access_token,
+    get_current_user,
+    get_user_permissions,
+    hash_password,
+    require_permission,
+    verify_password,
+)
+from app.db.models import LifecycleAuditEvent, Role, User
+from app.db.session import get_db
+from app.services.ldap_service import LdapService
+from app.services.rbac_service import (
+    ALL_PERMISSIONS,
+    RbacService,
+    TechnicianLimitReachedError,
+)
+
+router = APIRouter()
+
+
+class BootstrapAdminRequest(BaseModel):
+    upn: str = Field(min_length=3, max_length=255)
+    display_name: str = Field(min_length=2, max_length=200)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    upn: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class CustomRoleCreate(BaseModel):
+    code: str = Field(min_length=2, max_length=64, pattern=r"^[a-z0-9_]+$")
+    name: str = Field(min_length=2, max_length=120)
+    description: str | None = None
+    is_technician_role: bool = True
+    permissions: list[str] = Field(min_length=1)
+
+
+class RoleAssignRequest(BaseModel):
+    user_id: uuid.UUID
+    role_id: uuid.UUID
+    catalog_id: uuid.UUID | None = None
+
+
+@router.post("/auth/bootstrap-admin", status_code=status.HTTP_201_CREATED)
+def bootstrap_admin(
+    payload: BootstrapAdminRequest, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    existing_count = db.scalar(select(func.count()).select_from(User)) or 0
+    if existing_count > 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="El administrador inicial ya fue creado.",
+        )
+
+    rbac = RbacService(db)
+    roles = rbac.seed_system_roles()
+    admin_role = next(r for r in roles if r.code == "admin_global")
+
+    upn = payload.upn.strip().lower()
+    user = User(
+        username=upn.split("@")[0],
+        upn=upn,
+        email=upn,
+        display_name=payload.display_name.strip(),
+        auth_source="local",
+        password_hash=hash_password(payload.password),
+        is_active=True,
+    )
+    db.add(user)
+    db.flush()
+
+    rbac.assign_user_role(
+        user_id=user.id, role_id=admin_role.id, catalog_id=None, assigned_via="bootstrap"
+    )
+    db.add(
+        LifecycleAuditEvent(
+            entity_type="user",
+            entity_id=str(user.id),
+            event_type="auth.bootstrap_admin",
+            actor_id=str(user.id),
+            actor_name=user.display_name,
+        )
+    )
+    db.commit()
+    token = create_access_token(user_id=user.id, upn=user.upn)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {"id": str(user.id), "upn": user.upn, "display_name": user.display_name},
+    }
+
+
+@router.post("/auth/login")
+def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
+    upn = payload.upn.strip().lower()
+    user = db.scalar(select(User).where(User.upn == upn, User.is_active.is_(True)))
+
+    authenticated_user: User | None = None
+    if user is not None and user.auth_source == "local":
+        if user.password_hash and verify_password(payload.password, user.password_hash):
+            authenticated_user = user
+    else:
+        ldap_svc = LdapService(db)
+        authenticated_user = ldap_svc.authenticate_upn(upn, payload.password)
+
+    if authenticated_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Credenciales inválidas",
+        )
+
+    authenticated_user.last_login_at = datetime.now(timezone.utc)
+    db.add(
+        LifecycleAuditEvent(
+            entity_type="user",
+            entity_id=str(authenticated_user.id),
+            event_type="auth.login",
+            actor_id=str(authenticated_user.id),
+            actor_name=authenticated_user.display_name,
+            new_state={"auth_source": authenticated_user.auth_source},
+        )
+    )
+    db.commit()
+
+    token = create_access_token(user_id=authenticated_user.id, upn=authenticated_user.upn)
+    perms = sorted(get_user_permissions(db, authenticated_user.id))
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(authenticated_user.id),
+            "upn": authenticated_user.upn,
+            "display_name": authenticated_user.display_name,
+            "department": authenticated_user.department,
+            "location": authenticated_user.location,
+            "ip_phone": authenticated_user.ip_phone,
+            "permissions": perms,
+        },
+    }
+
+
+@router.get("/auth/me")
+def get_me(
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    return {
+        "id": str(current_user.id),
+        "upn": current_user.upn,
+        "display_name": current_user.display_name,
+        "department": current_user.department,
+        "location": current_user.location,
+        "ip_phone": current_user.ip_phone,
+        "permissions": sorted(get_user_permissions(db, current_user.id)),
+    }
+
+
+@router.get("/rbac/permissions")
+def list_available_permissions() -> list[dict[str, str]]:
+    return ALL_PERMISSIONS
+
+
+@router.get("/rbac/roles")
+def list_roles(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    rbac = RbacService(db)
+    rbac.seed_system_roles()
+    db.commit()
+    roles = list(db.scalars(select(Role).order_by(Role.is_system.desc(), Role.name.asc())))
+    return [
+        {
+            "id": str(r.id),
+            "code": r.code,
+            "name": r.name,
+            "description": r.description,
+            "is_system": r.is_system,
+            "is_technician_role": r.is_technician_role,
+            "permissions": r.permissions,
+        }
+        for r in roles
+    ]
+
+
+@router.post("/rbac/roles", status_code=status.HTTP_201_CREATED)
+def create_custom_role(
+    payload: CustomRoleCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("rbac.manage")),
+) -> dict[str, Any]:
+    rbac = RbacService(db)
+    try:
+        role = rbac.create_custom_role(
+            code=payload.code,
+            name=payload.name,
+            description=payload.description,
+            is_technician_role=payload.is_technician_role,
+            permissions=payload.permissions,
+        )
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "id": str(role.id),
+        "code": role.code,
+        "name": role.name,
+        "is_system": role.is_system,
+        "is_technician_role": role.is_technician_role,
+        "permissions": role.permissions,
+    }
+
+
+@router.post("/rbac/assign", status_code=status.HTTP_201_CREATED)
+def assign_role(
+    payload: RoleAssignRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("rbac.manage")),
+) -> dict[str, Any]:
+    rbac = RbacService(db)
+    try:
+        assignment = rbac.assign_user_role(
+            user_id=payload.user_id,
+            role_id=payload.role_id,
+            catalog_id=payload.catalog_id,
+            assigned_via="manual",
+        )
+        db.commit()
+    except LookupError as exc:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except TechnicianLimitReachedError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"id": str(assignment.id), "assigned_via": assignment.assigned_via}

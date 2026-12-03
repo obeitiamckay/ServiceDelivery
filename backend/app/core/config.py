@@ -26,6 +26,12 @@ class Settings(BaseSettings):
     default_language: Literal["es", "en"] = "es"
     default_language_mode: Literal["es_only", "bilingual"] = "es_only"
     max_service_catalogs: int = 5
+    max_technicians_per_catalog: int = 50
+
+    # Seguridad y JWT
+    jwt_secret_key: str = "dev-change-in-production-servicedelivery-secret-key-32bytes"
+    jwt_algorithm: str = "HS256"
+    jwt_expire_minutes: int = 480
 
     # Límite de subida multimedia (ej. 250 MB para videos de evidencia)
     max_media_upload_bytes: int = 250 * 1024 * 1024

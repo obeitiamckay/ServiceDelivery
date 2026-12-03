@@ -258,3 +258,140 @@ class WizardProgress(Base):
 
     catalog: Mapped["ServiceCatalog"] = relationship(back_populates="wizard_progress")
 
+
+class Role(Base):
+    """Parameterizable RBAC role (4 system roles + unlimited custom intermediate roles)."""
+
+    __tablename__ = "roles"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_technician_role: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    permissions: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class User(Base):
+    """Local break-glass admin or Active Directory synced user (UPN login)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    username: Mapped[str] = mapped_column(String(120), nullable=False)
+    upn: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    department: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    ip_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    distinguished_name: Mapped[str | None] = mapped_column(String(512), nullable=True, index=True)
+    manager_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    manager_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    ad_attributes: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    auth_source: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="ldap"
+    )  # 'local' | 'ldap'
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AdDomain(Base):
+    """Multi-domain Active Directory LDAP configuration."""
+
+    __tablename__ = "ad_domains"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    domain_name: Mapped[str] = mapped_column(String(150), unique=True, nullable=False)
+    ldap_url: Mapped[str] = mapped_column(String(255), nullable=False)
+    use_ssl: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    base_dn: Mapped[str] = mapped_column(String(255), nullable=False)
+    bind_dn: Mapped[str] = mapped_column(String(255), nullable=False)
+    bind_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Supports all 3 room discovery modes: 'resource_mailbox' | 'ou_objects' | 'user_attribute' | 'all'
+    room_discovery_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="all")
+    room_ou_dn: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    room_attribute: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    extra_attributes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AdGroupRoleMapping(Base):
+    """Maps an AD Security Group DN to an application Role within a Service Catalog."""
+
+    __tablename__ = "ad_group_role_mappings"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ad_domain_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ad_domains.id", ondelete="CASCADE"), nullable=False
+    )
+    group_dn: Mapped[str] = mapped_column(String(512), nullable=False)
+    group_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("roles.id", ondelete="CASCADE"), nullable=False
+    )
+    catalog_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=True
+    )
+
+
+class UserCatalogRole(Base):
+    """Effective role assignment per user and catalog (max 50 technicians per catalog)."""
+
+    __tablename__ = "user_catalog_roles"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    catalog_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=True
+    )
+    role_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("roles.id", ondelete="CASCADE"), nullable=False
+    )
+    assigned_via: Mapped[str] = mapped_column(String(32), nullable=False, default="manual")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AdComputer(Base):
+    """Computer / workstation objects synced from Active Directory."""
+
+    __tablename__ = "ad_computers"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ad_domain_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ad_domains.id", ondelete="CASCADE"), nullable=False
+    )
+    cn: Mapped[str] = mapped_column(String(150), nullable=False)
+    dns_hostname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    operating_system: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    os_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    distinguished_name: Mapped[str] = mapped_column(String(512), unique=True, nullable=False)
+    location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AdRoom(Base):
+    """Rooms / meeting spaces synced from AD via resource mailbox, OU, or user attribute."""
+
+    __tablename__ = "ad_rooms"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ad_domain_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ad_domains.id", ondelete="CASCADE"), nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    source_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    distinguished_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
