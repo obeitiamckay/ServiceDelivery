@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.ad import router as ad_router
 from app.api.v1.auth_rbac import router as auth_rbac_router
 from app.api.v1.parameterization import router as parameterization_router
+from app.api.v1.tickets import router as tickets_router
 from app.core.config import get_settings
 from app.db.session import get_db
 from app.services.catalog_service import CatalogLimitReachedError, CatalogService
@@ -23,6 +24,7 @@ router = APIRouter()
 router.include_router(parameterization_router)
 router.include_router(auth_rbac_router)
 router.include_router(ad_router)
+router.include_router(tickets_router)
 
 
 class CatalogCreateRequest(BaseModel):

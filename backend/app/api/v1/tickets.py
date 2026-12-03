@@ -1,0 +1,390 @@
+import socket
+import uuid
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.security import get_current_user, require_permission
+from app.db.models import (
+    LifecycleAuditEvent,
+    MediaObject,
+    Ticket,
+    TicketAttachment,
+    TicketComment,
+    User,
+)
+from app.db.session import get_db
+from app.services.media_storage import MediaStorageService, MediaTooLargeError
+from app.services.ticket_service import (
+    InvalidTicketTransitionError,
+    TechnicianCannotCloseError,
+    TicketService,
+    compute_sla_flag,
+)
+
+router = APIRouter()
+
+
+class TicketCreateRequest(BaseModel):
+    ticket_type: Literal["incidente", "solicitud"] = "incidente"
+    title: str = Field(min_length=3, max_length=255)
+    description: str = Field(min_length=3)
+    priority_code: str = "media"
+    category_id: uuid.UUID | None = None
+    device_name: str | None = None
+    custom_fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class TicketAssignRequest(BaseModel):
+    assignee_id: uuid.UUID
+
+
+class TicketTransitionRequest(BaseModel):
+    status_code: str = Field(min_length=2, max_length=64)
+
+
+class ResolutionActionRequest(BaseModel):
+    action: Literal["approve_close", "reject_not_resolved"]
+    comment: str | None = None
+
+
+class CommentCreateRequest(BaseModel):
+    body: str = Field(min_length=1)
+    is_internal: bool = False
+
+
+def _detect_client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    xri = request.headers.get("x-real-ip")
+    if xri:
+        return xri.strip()
+    return request.client.host if request.client else "127.0.0.1"
+
+
+def _detect_device_name(request: Request, client_ip: str) -> str:
+    header_dev = request.headers.get("x-device-name")
+    if header_dev:
+        return header_dev.strip()
+    try:
+        host, _, _ = socket.gethostbyaddr(client_ip)
+        if host and host != client_ip:
+            return host
+    except OSError:
+        pass
+    return f"PC-{client_ip}"
+
+
+def _serialize_ticket(ticket: Ticket) -> dict[str, Any]:
+    return {
+        "id": str(ticket.id),
+        "catalog_id": str(ticket.catalog_id),
+        "ticket_number": ticket.ticket_number,
+        "ticket_type": ticket.ticket_type,
+        "title": ticket.title,
+        "description": ticket.description,
+        "status_code": ticket.status_code,
+        "priority_code": ticket.priority_code,
+        "requester_id": str(ticket.requester_id),
+        "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
+        "approver_id": str(ticket.approver_id) if ticket.approver_id else None,
+        "client_ip": ticket.client_ip,
+        "device_name": ticket.device_name,
+        "custom_fields": ticket.custom_fields,
+        "time_to_assign_seconds": ticket.time_to_assign_seconds,
+        "active_handling_seconds": ticket.active_handling_seconds,
+        "wait_user_seconds": ticket.wait_user_seconds,
+        "wait_vendor_seconds": ticket.wait_vendor_seconds,
+        "sla_flag": compute_sla_flag(ticket),
+        "excluded_from_stats": ticket.excluded_from_stats,
+        "resolution_token": ticket.resolution_token,
+        "created_at": ticket.created_at.isoformat(),
+        "resolved_at": ticket.resolved_at.isoformat() if ticket.resolved_at else None,
+        "closed_at": ticket.closed_at.isoformat() if ticket.closed_at else None,
+    }
+
+
+@router.get("/client-context")
+def get_client_context(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    client_ip = _detect_client_ip(request)
+    device_name = _detect_device_name(request, client_ip)
+    return {
+        "upn": current_user.upn,
+        "display_name": current_user.display_name,
+        "department": current_user.department,
+        "location": current_user.location,
+        "ip_phone": current_user.ip_phone,
+        "client_ip": client_ip,
+        "device_name": device_name,
+    }
+
+
+@router.get("/catalogs/{catalog_id}/tickets")
+def list_tickets(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    tickets = list(
+        db.scalars(
+            select(Ticket)
+            .where(Ticket.catalog_id == catalog_id)
+            .order_by(Ticket.created_at.desc())
+        )
+    )
+    return [_serialize_ticket(t) for t in tickets]
+
+
+@router.post("/catalogs/{catalog_id}/tickets", status_code=status.HTTP_201_CREATED)
+def create_ticket(
+    catalog_id: uuid.UUID,
+    payload: TicketCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.create")),
+) -> dict[str, Any]:
+    client_ip = _detect_client_ip(request)
+    device_name = payload.device_name or _detect_device_name(request, client_ip)
+    svc = TicketService(db)
+    ticket = svc.create_ticket(
+        catalog_id=catalog_id,
+        ticket_type=payload.ticket_type,
+        title=payload.title,
+        description=payload.description,
+        requester=current_user,
+        priority_code=payload.priority_code,
+        category_id=payload.category_id,
+        client_ip=client_ip,
+        device_name=device_name,
+        custom_fields=payload.custom_fields,
+    )
+    db.commit()
+    return _serialize_ticket(ticket)
+
+
+@router.get("/tickets/{ticket_id}")
+def get_ticket_detail(
+    ticket_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+    timeline = list(
+        db.scalars(
+            select(LifecycleAuditEvent)
+            .where(
+                LifecycleAuditEvent.entity_type == "ticket",
+                LifecycleAuditEvent.entity_id == str(ticket.id),
+            )
+            .order_by(LifecycleAuditEvent.occurred_at.asc())
+        )
+    )
+    comments = list(
+        db.scalars(
+            select(TicketComment)
+            .where(TicketComment.ticket_id == ticket.id)
+            .order_by(TicketComment.created_at.asc())
+        )
+    )
+    attachments = list(
+        db.execute(
+            select(TicketAttachment, MediaObject)
+            .join(MediaObject, MediaObject.id == TicketAttachment.media_id)
+            .where(TicketAttachment.ticket_id == ticket.id)
+        )
+    )
+
+    data = _serialize_ticket(ticket)
+    data["timeline"] = [
+        {
+            "id": str(ev.id),
+            "event_type": ev.event_type,
+            "actor_name": ev.actor_name,
+            "previous_state": ev.previous_state,
+            "new_state": ev.new_state,
+            "elapsed_calendar_seconds": ev.elapsed_calendar_seconds,
+            "elapsed_working_seconds": ev.elapsed_working_seconds,
+            "occurred_at": ev.occurred_at.isoformat(),
+        }
+        for ev in timeline
+    ]
+    data["comments"] = [
+        {
+            "id": str(c.id),
+            "author_id": str(c.author_id),
+            "body": c.body,
+            "is_internal": c.is_internal,
+            "created_at": c.created_at.isoformat(),
+        }
+        for c in comments
+    ]
+    data["attachments"] = [
+        {
+            "id": str(att.id),
+            "media_id": str(media.id),
+            "filename": media.filename,
+            "mime_type": media.mime_type,
+            "size_bytes": media.size_bytes,
+            "download_url": f"/api/v1/media/{media.id}",
+        }
+        for att, media in attachments
+    ]
+    return data
+
+
+@router.post("/tickets/{ticket_id}/assign")
+def assign_ticket(
+    ticket_id: uuid.UUID,
+    payload: TicketAssignRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.assign")),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    svc = TicketService(db)
+    updated = svc.assign_ticket(ticket, assignee_id=payload.assignee_id, actor=current_user)
+    db.commit()
+    return _serialize_ticket(updated)
+
+
+@router.post("/tickets/{ticket_id}/transition")
+def transition_ticket_status(
+    ticket_id: uuid.UUID,
+    payload: TicketTransitionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    svc = TicketService(db)
+    try:
+        updated = svc.transition_status(
+            ticket, target_status_code=payload.status_code, actor=current_user
+        )
+        db.commit()
+    except TechnicianCannotCloseError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except InvalidTicketTransitionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _serialize_ticket(updated)
+
+
+@router.post("/tickets/{ticket_id}/resolution-action")
+def end_user_resolution_action(
+    ticket_id: uuid.UUID,
+    payload: ResolutionActionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    svc = TicketService(db)
+    try:
+        updated = svc.end_user_resolution_action(
+            ticket,
+            actor=current_user,
+            action=payload.action,
+            comment_body=payload.comment,
+        )
+        db.commit()
+    except TechnicianCannotCloseError as exc:
+        db.rollback()
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except InvalidTicketTransitionError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _serialize_ticket(updated)
+
+
+@router.post("/tickets/{ticket_id}/comments", status_code=status.HTTP_201_CREATED)
+def add_comment(
+    ticket_id: uuid.UUID,
+    payload: CommentCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    comment = TicketComment(
+        ticket_id=ticket.id,
+        author_id=current_user.id,
+        body=payload.body,
+        is_internal=payload.is_internal,
+    )
+    db.add(comment)
+    db.add(
+        LifecycleAuditEvent(
+            catalog_id=ticket.catalog_id,
+            entity_type="ticket",
+            entity_id=str(ticket.id),
+            event_type="ticket.comment_added",
+            actor_id=str(current_user.id),
+            actor_name=current_user.display_name,
+            new_state={"is_internal": payload.is_internal},
+        )
+    )
+    db.commit()
+    return {"id": str(comment.id), "body": comment.body, "is_internal": comment.is_internal}
+
+
+@router.post("/tickets/{ticket_id}/attachments", status_code=status.HTTP_201_CREATED)
+def upload_ticket_attachment(
+    ticket_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    storage = MediaStorageService(db)
+    try:
+        media = storage.store_stream(
+            file.file,
+            filename=file.filename or "evidencia.bin",
+            mime_type=file.content_type or "application/octet-stream",
+            catalog_id=ticket.catalog_id,
+        )
+        att = TicketAttachment(
+            ticket_id=ticket.id,
+            media_id=media.id,
+            uploaded_by_id=current_user.id,
+        )
+        db.add(att)
+        db.add(
+            LifecycleAuditEvent(
+                catalog_id=ticket.catalog_id,
+                entity_type="ticket",
+                entity_id=str(ticket.id),
+                event_type="ticket.attachment_added",
+                actor_id=str(current_user.id),
+                actor_name=current_user.display_name,
+                new_state={"filename": media.filename, "mime_type": media.mime_type},
+            )
+        )
+        db.commit()
+    except MediaTooLargeError as exc:
+        db.rollback()
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    return {
+        "id": str(att.id),
+        "media_id": str(media.id),
+        "filename": media.filename,
+        "download_url": f"/api/v1/media/{media.id}",
+    }

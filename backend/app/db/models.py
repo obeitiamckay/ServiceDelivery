@@ -395,3 +395,110 @@ class AdRoom(Base):
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class TicketSequence(Base):
+    """Atomic per-catalog, per-type counter for INC-0001 and SOL-0001 numbering."""
+
+    __tablename__ = "ticket_sequences"
+
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), primary_key=True
+    )
+    ticket_type: Mapped[str] = mapped_column(String(20), primary_key=True)  # 'incidente' | 'solicitud'
+    last_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class Ticket(Base):
+    """Core incident/request ticket with full lifecycle time-tracking accumulators."""
+
+    __tablename__ = "tickets"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    ticket_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    ticket_type: Mapped[str] = mapped_column(String(20), nullable=False)  # 'incidente' | 'solicitud'
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+
+    status_code: Mapped[str] = mapped_column(String(64), nullable=False, default="nuevo", index=True)
+    priority_code: Mapped[str] = mapped_column(String(64), nullable=False, default="media")
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ticket_categories.id", ondelete="SET NULL"), nullable=True
+    )
+
+    requester_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    approver_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    computer_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ad_computers.id", ondelete="SET NULL"), nullable=True
+    )
+    room_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ad_rooms.id", ondelete="SET NULL"), nullable=True
+    )
+    custom_fields: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+
+    # Lifecycle timing accumulators (in seconds)
+    time_to_assign_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    active_handling_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    wait_user_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    wait_vendor_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sla_elapsed_working_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sla_target_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+    excluded_from_stats: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    resolution_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    last_state_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class TicketComment(Base):
+    """Public or internal technician note on a ticket."""
+
+    __tablename__ = "ticket_comments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    author_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    is_internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TicketAttachment(Base):
+    """Links image/video evidence stored in PostgreSQL Large Objects to a ticket."""
+
+    __tablename__ = "ticket_attachments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    media_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_objects.id", ondelete="CASCADE"), nullable=False
+    )
+    uploaded_by_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+
