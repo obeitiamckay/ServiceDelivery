@@ -1,4 +1,5 @@
 import email
+import imaplib
 import io
 import re
 import smtplib
@@ -31,7 +32,21 @@ def default_smtp_factory(channel: EmailChannel) -> smtplib.SMTP:
     if channel.smtp_use_tls:
         ctx = ssl.create_default_context()
         client.starttls(context=ctx)
-    client.login(channel.smtp_username, channel.smtp_password)
+    if channel.smtp_username and channel.smtp_password:
+        client.login(channel.smtp_username, channel.smtp_password)
+    return client
+
+
+def default_imap_factory(channel: EmailChannel) -> imaplib.IMAP4:
+    if not channel.imap_host:
+        raise ValueError("El canal no tiene imap_host configurado")
+    client: imaplib.IMAP4
+    if channel.imap_use_ssl:
+        client = imaplib.IMAP4_SSL(channel.imap_host, channel.imap_port)
+    else:
+        client = imaplib.IMAP4(channel.imap_host, channel.imap_port)
+    if channel.imap_username and channel.imap_password:
+        client.login(channel.imap_username, channel.imap_password)
     return client
 
 
@@ -40,9 +55,11 @@ class EmailService:
         self,
         db: Session,
         smtp_factory: Callable[[EmailChannel], Any] = default_smtp_factory,
+        imap_factory: Callable[[EmailChannel], Any] = default_imap_factory,
     ) -> None:
         self.db = db
         self.smtp_factory = smtp_factory
+        self.imap_factory = imap_factory
 
     def dispatch_outbox(self) -> dict[str, int]:
         pending = list(
@@ -192,3 +209,27 @@ class EmailService:
 
         self.db.flush()
         return {"action": action, "ticket_number": ticket.ticket_number, "ticket_id": str(ticket.id)}
+
+    def poll_imap_channel(self, channel: EmailChannel) -> dict[str, Any]:
+        imap = self.imap_factory(channel)
+        processed = 0
+        results: list[dict[str, Any]] = []
+        try:
+            imap.select(channel.imap_folder or "INBOX")
+            status_code, data = imap.search(None, "UNSEEN")
+            if status_code == "OK" and data and data[0]:
+                for msg_num in data[0].split():
+                    fetch_status, msg_data = imap.fetch(msg_num, "(RFC822)")
+                    if fetch_status == "OK" and msg_data and isinstance(msg_data[0], tuple):
+                        raw_bytes = msg_data[0][1]
+                        results.append(self.process_raw_email(channel, raw_bytes))
+                        processed += 1
+            channel.last_polled_at = datetime.now(timezone.utc)
+            self.db.flush()
+        finally:
+            try:
+                imap.close()
+            except Exception:
+                pass
+            imap.logout()
+        return {"processed": processed, "results": results}

@@ -21,8 +21,8 @@ class EmailChannelCreate(BaseModel):
     smtp_host: str
     smtp_port: int = 587
     smtp_use_tls: bool = True
-    smtp_username: str
-    smtp_password: str
+    smtp_username: str = ""
+    smtp_password: str = ""
     from_address: str
     imap_host: str | None = None
     imap_port: int = 993
@@ -68,6 +68,20 @@ def dispatch_outbox(
     _: User = Depends(require_permission("system.admin")),
 ) -> dict[str, int]:
     res = EmailService(db).dispatch_outbox()
+    db.commit()
+    return res
+
+
+@router.post("/email/channels/{channel_id}/poll")
+def poll_imap_channel(
+    channel_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    channel = db.scalar(select(EmailChannel).where(EmailChannel.id == channel_id))
+    if channel is None:
+        raise HTTPException(status_code=404, detail="Canal de correo no encontrado")
+    res = EmailService(db).poll_imap_channel(channel)
     db.commit()
     return res
 

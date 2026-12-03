@@ -155,3 +155,67 @@ def test_outbound_smtp_dispatch_and_inbound_email_threading(db):
     )
     assert r_approve.status_code == 200
     assert r_approve.json()["status_code"] == "cerrado"
+
+
+class _FakeImap:
+    def __init__(self, raw_msg: bytes):
+        self.raw_msg = raw_msg
+
+    def select(self, _folder):
+        return ("OK", [b"1"])
+
+    def search(self, _charset, _criterion):
+        return ("OK", [b"1"])
+
+    def fetch(self, _num, _parts):
+        return ("OK", [(b"1 (RFC822)", self.raw_msg)])
+
+    def close(self):
+        pass
+
+    def logout(self):
+        pass
+
+
+def test_imap_polling_and_local_unauthenticated_smtp_relay(db):
+    client = TestClient(app)
+    cat_id = uuid.UUID(
+        client.post(
+            "/api/v1/catalogs",
+            json={"slug": "ti-relay", "name": "TI Relay", "department_code": "TI"},
+        ).json()["id"]
+    )
+    ParameterizationService(db).apply_recommended_statuses(cat_id)
+    ParameterizationService(db).apply_recommended_priorities(cat_id)
+
+    # Local SMTP relay (port 25, no TLS, no credentials) + Exchange/Google IMAP (port 993)
+    channel = EmailChannel(
+        catalog_id=cat_id,
+        name="Relay Local + IMAP Nube",
+        smtp_host="127.0.0.1",
+        smtp_port=25,
+        smtp_use_tls=False,
+        smtp_username="",
+        smtp_password="",
+        from_address="servicedesk@empresa.local",
+        imap_host="outlook.office365.com",
+        imap_port=993,
+        imap_use_ssl=True,
+        imap_username="servicedesk@empresa.com",
+        imap_password="app-password",
+    )
+    db.add(channel)
+    db.commit()
+
+    inbound = EmailMessage()
+    inbound["From"] = "maria@empresa.com"
+    inbound["Subject"] = "Solicitud desde Exchange IMAP"
+    inbound.set_content("Necesito acceso a VPN.")
+
+    email_svc = EmailService(db, imap_factory=lambda _ch: _FakeImap(inbound.as_bytes()))
+    poll_res = email_svc.poll_imap_channel(channel)
+    db.commit()
+
+    assert poll_res["processed"] == 1
+    assert poll_res["results"][0]["ticket_number"] == "INC-0001"
+
