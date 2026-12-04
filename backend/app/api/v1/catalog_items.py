@@ -109,6 +109,51 @@ def create_catalog_item(
     }
 
 
+class CatalogItemUpdate(BaseModel):
+    category_id: uuid.UUID | None = None
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    description: str | None = None
+    requires_approval: bool | None = None
+    estimated_sla_label: str | None = None
+
+
+@router.patch("/catalog-items/{item_id}")
+def update_catalog_item(
+    item_id: uuid.UUID,
+    payload: CatalogItemUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    item = db.scalar(select(ServiceCatalogItem).where(ServiceCatalogItem.id == item_id))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Servicio no encontrado")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(item, k, v)
+    db.commit()
+    return {
+        "id": str(item.id),
+        "category_id": str(item.category_id) if item.category_id else None,
+        "name": item.name,
+        "description": item.description,
+        "requires_approval": item.requires_approval,
+        "estimated_sla_label": item.estimated_sla_label,
+    }
+
+
+@router.delete("/catalog-items/{item_id}")
+def delete_catalog_item(
+    item_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    item = db.scalar(select(ServiceCatalogItem).where(ServiceCatalogItem.id == item_id))
+    if item is None:
+        raise HTTPException(status_code=404, detail="Servicio no encontrado")
+    item.is_active = False
+    db.commit()
+    return {"deleted": True, "id": str(item_id)}
+
+
 @router.post("/catalog-items/{item_id}/request", status_code=status.HTTP_201_CREATED)
 def request_catalog_item(
     item_id: uuid.UUID,

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ExternalLink, Laptop, Plus, ShieldCheck } from "lucide-react";
+import { ExternalLink, Laptop, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 
 interface CatalogItem {
   id: string;
@@ -38,6 +38,7 @@ export function ServiceCatalogPortal({
   >([]);
   const [message, setMessage] = useState<string | null>(null);
   const [showAddService, setShowAddService] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [showAddLink, setShowAddLink] = useState(false);
   const [requestingItem, setRequestingItem] = useState<CatalogItem | null>(null);
   const [requestDescription, setRequestDescription] = useState("");
@@ -72,10 +73,24 @@ export function ServiceCatalogPortal({
     loadAll();
   }, [catalogId]);
 
-  const createService = async () => {
+  const startEditService = (item: CatalogItem) => {
+    setEditingItemId(item.id);
+    setSvcName(item.name);
+    setSvcDesc(item.description ?? "");
+    setSvcSla(item.estimated_sla_label);
+    setSvcCategoryId(item.category_id ?? "");
+    setSvcApproval(item.requires_approval);
+    setShowAddService(true);
+  };
+
+  const createOrUpdateService = async () => {
     if (!svcName.trim()) return;
-    const res = await fetch(`/api/v1/catalogs/${catalogId}/items`, {
-      method: "POST",
+    const url = editingItemId
+      ? `/api/v1/catalog-items/${editingItemId}`
+      : `/api/v1/catalogs/${catalogId}/items`;
+    const method = editingItemId ? "PATCH" : "POST";
+    const res = await fetch(url, {
+      method,
       headers: hdr,
       body: JSON.stringify({
         category_id: svcCategoryId || null,
@@ -89,8 +104,20 @@ export function ServiceCatalogPortal({
       setSvcName("");
       setSvcDesc("");
       setSvcCategoryId("");
+      setEditingItemId(null);
       setShowAddService(false);
-      setMessage("Servicio publicado en el catálogo.");
+      setMessage(editingItemId ? "Servicio actualizado." : "Servicio publicado en el catálogo.");
+      loadAll();
+    }
+  };
+
+  const deleteService = async (itemId: string) => {
+    const res = await fetch(`/api/v1/catalog-items/${itemId}`, {
+      method: "DELETE",
+      headers: hdr,
+    });
+    if (res.ok) {
+      setMessage("Servicio eliminado del catálogo.");
       loadAll();
     }
   };
@@ -157,7 +184,14 @@ export function ServiceCatalogPortal({
           </button>
           <button
             type="button"
-            onClick={() => setShowAddService(!showAddService)}
+            onClick={() => {
+              setEditingItemId(null);
+              setSvcName("");
+              setSvcDesc("");
+              setSvcCategoryId("");
+              setSvcApproval(false);
+              setShowAddService(!showAddService);
+            }}
             className="gradient-primary inline-flex cursor-pointer items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold text-white"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -174,7 +208,21 @@ export function ServiceCatalogPortal({
 
       {showAddService && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-          <p className="text-sm font-semibold text-slate-900">Nuevo Servicio del Catálogo</p>
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-semibold text-slate-900">
+              {editingItemId ? "Editar Servicio del Catálogo" : "Nuevo Servicio del Catálogo"}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddService(false);
+                setEditingItemId(null);
+              }}
+              className="text-xs text-slate-500 hover:text-slate-800"
+            >
+              Cancelar
+            </button>
+          </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <input
               type="text"
@@ -231,10 +279,10 @@ export function ServiceCatalogPortal({
           </label>
           <button
             type="button"
-            onClick={createService}
+            onClick={createOrUpdateService}
             className="gradient-primary rounded-full px-5 py-2 text-xs font-semibold text-white"
           >
-            Publicar Servicio
+            {editingItemId ? "Guardar Cambios" : "Publicar Servicio"}
           </button>
         </div>
       )}
@@ -322,9 +370,27 @@ export function ServiceCatalogPortal({
                   <div className="gradient-primary flex h-9 w-9 items-center justify-center rounded-xl text-white">
                     <Laptop className="h-4 w-4" />
                   </div>
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-                    SLA: {item.estimated_sla_label}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+                      SLA: {item.estimated_sla_label}
+                    </span>
+                    <button
+                      type="button"
+                      title="Editar servicio"
+                      onClick={() => startEditService(item)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Eliminar servicio"
+                      onClick={() => deleteService(item.id)}
+                      className="rounded-lg p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <h3 className="text-sm font-semibold text-slate-900">{item.name}</h3>
                 <p className="mt-1 text-xs text-slate-500">{item.description}</p>
