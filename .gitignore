@@ -9,7 +9,9 @@ logs/
 .ruff_cache/
 *.egg-info/
 dist/
+dist-offline/
 build/
+*.tar.gz
 
 # Node / Frontend
 node_modules/
