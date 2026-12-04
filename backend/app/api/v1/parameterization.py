@@ -73,7 +73,15 @@ class CategoryCreate(BaseModel):
     description: str | None = None
     default_ticket_type: Literal["incidente", "solicitud"] = "incidente"
     default_priority_code: str = "media"
+    script_template: str | None = None
     sort_order: int = 0
+
+
+class CategoryUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    default_ticket_type: Literal["incidente", "solicitud"] | None = None
+    default_priority_code: str | None = None
+    script_template: str | None = None
 
 
 class DynamicFieldCreate(BaseModel):
@@ -309,6 +317,7 @@ def list_categories(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> lis
             "description": r.description,
             "default_ticket_type": r.default_ticket_type,
             "default_priority_code": r.default_priority_code,
+            "script_template": r.script_template,
         }
         for r in rows
     ]
@@ -336,13 +345,23 @@ DEFAULT_PRIORITY_MATRIX: list[dict[str, Any]] = [
 
 
 @router.get("/catalogs/{catalog_id}/priority-matrix")
-def get_priority_matrix(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+def get_priority_matrix(
+    catalog_id: uuid.UUID,
+    category_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
     from app.db.models import PriorityMatrix
 
-    rows = list(db.scalars(select(PriorityMatrix).where(PriorityMatrix.catalog_id == catalog_id)))
+    cond = (
+        PriorityMatrix.category_id == category_id
+        if category_id is not None
+        else PriorityMatrix.category_id.is_(None)
+    )
+    rows = list(db.scalars(select(PriorityMatrix).where(PriorityMatrix.catalog_id == catalog_id, cond)))
     return [
         {
             "id": str(r.id),
+            "category_id": str(r.category_id) if r.category_id else None,
             "impact": r.impact,
             "urgency": r.urgency,
             "priority_code": r.priority_code,
@@ -355,21 +374,29 @@ def get_priority_matrix(catalog_id: uuid.UUID, db: Session = Depends(get_db)) ->
 
 @router.post("/catalogs/{catalog_id}/priority-matrix/apply-recommended")
 def apply_recommended_priority_matrix(
-    catalog_id: uuid.UUID, db: Session = Depends(get_db)
+    catalog_id: uuid.UUID,
+    category_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     from sqlalchemy import delete
     from app.db.models import PriorityMatrix
 
-    db.execute(delete(PriorityMatrix).where(PriorityMatrix.catalog_id == catalog_id))
+    cond = (
+        PriorityMatrix.category_id == category_id
+        if category_id is not None
+        else PriorityMatrix.category_id.is_(None)
+    )
+    db.execute(delete(PriorityMatrix).where(PriorityMatrix.catalog_id == catalog_id, cond))
     created = []
     for cell in DEFAULT_PRIORITY_MATRIX:
-        row = PriorityMatrix(catalog_id=catalog_id, **cell)
+        row = PriorityMatrix(catalog_id=catalog_id, category_id=category_id, **cell)
         db.add(row)
         created.append(row)
     db.commit()
     return [
         {
             "id": str(r.id),
+            "category_id": str(r.category_id) if r.category_id else None,
             "impact": r.impact,
             "urgency": r.urgency,
             "priority_code": r.priority_code,
@@ -384,26 +411,33 @@ def apply_recommended_priority_matrix(
 def upsert_priority_matrix(
     catalog_id: uuid.UUID,
     cells: list[PriorityMatrixCell],
+    category_id: uuid.UUID | None = None,
     db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     from app.db.models import PriorityMatrix
 
+    cond = (
+        PriorityMatrix.category_id == category_id
+        if category_id is not None
+        else PriorityMatrix.category_id.is_(None)
+    )
     for cell in cells:
         existing = db.scalar(
             select(PriorityMatrix).where(
                 PriorityMatrix.catalog_id == catalog_id,
+                cond,
                 PriorityMatrix.impact == cell.impact,
                 PriorityMatrix.urgency == cell.urgency,
             )
         )
         if existing is None:
-            db.add(PriorityMatrix(catalog_id=catalog_id, **cell.model_dump()))
+            db.add(PriorityMatrix(catalog_id=catalog_id, category_id=category_id, **cell.model_dump()))
         else:
             existing.priority_code = cell.priority_code
             existing.sla_response_minutes = cell.sla_response_minutes
             existing.sla_resolution_minutes = cell.sla_resolution_minutes
     db.commit()
-    return get_priority_matrix(catalog_id, db)
+    return get_priority_matrix(catalog_id, category_id=category_id, db=db)
 
 
 @router.post("/catalogs/{catalog_id}/categories", status_code=status.HTTP_201_CREATED)
@@ -418,7 +452,41 @@ def create_category(
     cat = TicketCategory(catalog_id=catalog_id, **payload.model_dump())
     db.add(cat)
     db.commit()
-    return {"id": str(cat.id), "name": cat.name}
+    return {
+        "id": str(cat.id),
+        "name": cat.name,
+        "parent_id": str(cat.parent_id) if cat.parent_id else None,
+        "default_ticket_type": cat.default_ticket_type,
+        "script_template": cat.script_template,
+    }
+
+
+@router.patch("/catalogs/{catalog_id}/categories/{category_id}")
+def update_category(
+    catalog_id: uuid.UUID,
+    category_id: uuid.UUID,
+    payload: CategoryUpdate,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    cat = db.scalar(
+        select(TicketCategory).where(
+            TicketCategory.catalog_id == catalog_id,
+            TicketCategory.id == category_id,
+        )
+    )
+    if cat is None:
+        raise HTTPException(status_code=404, detail="Categoría no encontrada")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(cat, k, v)
+    db.commit()
+    return {
+        "id": str(cat.id),
+        "name": cat.name,
+        "parent_id": str(cat.parent_id) if cat.parent_id else None,
+        "default_ticket_type": cat.default_ticket_type,
+        "default_priority_code": cat.default_priority_code,
+        "script_template": cat.script_template,
+    }
 
 
 @router.get("/catalogs/{catalog_id}/fields")

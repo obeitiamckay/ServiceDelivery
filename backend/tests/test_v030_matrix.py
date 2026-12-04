@@ -159,3 +159,86 @@ def test_v030_category_inc_vs_sol_and_priority_matrix_triage(db):
     d2 = t2.json()
     assert d2["priority_code"] == "baja"
     assert d2["sla_flag"]["target_minutes"] == 1440
+
+
+def test_v040_subcategory_script_template_and_per_subcategory_matrix(db):
+    client = TestClient(app)
+    boot = client.post(
+        "/api/v1/auth/bootstrap-admin",
+        json={
+            "upn": "admin@empresa.com",
+            "display_name": "Admin",
+            "password": "AdminPassword123!",
+        },
+    ).json()
+    headers = {"Authorization": f"Bearer {boot['access_token']}"}
+
+    cat_id = uuid.UUID(
+        client.post(
+            "/api/v1/catalogs",
+            json={"slug": "ti", "name": "TI", "department_code": "TI"},
+        ).json()["id"]
+    )
+    ParameterizationService(db).apply_recommended_statuses(cat_id)
+    ParameterizationService(db).apply_recommended_priorities(cat_id)
+
+    parent = client.post(
+        f"/api/v1/catalogs/{cat_id}/categories",
+        headers=headers,
+        json={"name": "Laptop"},
+    ).json()
+    sub = client.post(
+        f"/api/v1/catalogs/{cat_id}/categories",
+        headers=headers,
+        json={
+            "name": "Mi computadora no enciende",
+            "parent_id": parent["id"],
+            "default_ticket_type": "incidente",
+            "script_template": "1. ¿El cargador enciende LED?\n2. Número de activo:",
+        },
+    ).json()
+    assert sub["script_template"].startswith("1. ¿El cargador")
+
+    # Update script via PATCH
+    upd = client.patch(
+        f"/api/v1/catalogs/{cat_id}/categories/{sub['id']}",
+        headers=headers,
+        json={"script_template": "1. ¿Cargador conectado?\n2. Serie del equipo:"},
+    )
+    assert upd.status_code == 200
+    assert "Serie del equipo" in upd.json()["script_template"]
+
+    # Catalog item exposes subcategory script_template
+    item = client.post(
+        f"/api/v1/catalogs/{cat_id}/items",
+        headers=headers,
+        json={"category_id": sub["id"], "name": "Soporte Laptop", "estimated_sla_label": "1 hora"},
+    ).json()
+    items_list = client.get(f"/api/v1/catalogs/{cat_id}/items").json()
+    assert items_list[0]["script_template"] == "1. ¿Cargador conectado?\n2. Serie del equipo:"
+
+    # Seed & customize per-subcategory matrix
+    seed = client.post(
+        f"/api/v1/catalogs/{cat_id}/priority-matrix/apply-recommended?category_id={sub['id']}",
+        headers=headers,
+    ).json()
+    for cell in seed:
+        if cell["impact"] == "alto" and cell["urgency"] == "critica":
+            cell["sla_resolution_minutes"] = 45
+    client.put(
+        f"/api/v1/catalogs/{cat_id}/priority-matrix?category_id={sub['id']}",
+        headers=headers,
+        json=seed,
+    )
+
+    ticket = client.post(
+        f"/api/v1/catalog-items/{item['id']}/request",
+        headers=headers,
+        json={"description": "1. Sí\n2. SN-9988"},
+    ).json()
+    triaged = client.patch(
+        f"/api/v1/tickets/{ticket['id']}/triage",
+        headers=headers,
+        json={"category_id": sub["id"], "impact": "alto", "urgency": "critica"},
+    ).json()
+    assert triaged["sla_flag"]["target_minutes"] == 45

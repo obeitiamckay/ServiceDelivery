@@ -54,6 +54,8 @@ class SharepointLinkCreate(BaseModel):
 def list_catalog_items(
     catalog_id: uuid.UUID, db: Session = Depends(get_db)
 ) -> list[dict[str, Any]]:
+    from app.db.models import TicketCategory
+
     rows = list(
         db.scalars(
             select(ServiceCatalogItem)
@@ -64,9 +66,20 @@ def list_catalog_items(
             .order_by(ServiceCatalogItem.sort_order.asc())
         )
     )
+    cats = {
+        c.id: c
+        for c in db.scalars(select(TicketCategory).where(TicketCategory.catalog_id == catalog_id))
+    }
     return [
         {
             "id": str(i.id),
+            "category_id": str(i.category_id) if i.category_id else None,
+            "ticket_type": cats[i.category_id].default_ticket_type
+            if i.category_id and i.category_id in cats
+            else "solicitud",
+            "script_template": cats[i.category_id].script_template
+            if i.category_id and i.category_id in cats
+            else None,
             "name": i.name,
             "description": i.description,
             "icon_name": i.icon_name,

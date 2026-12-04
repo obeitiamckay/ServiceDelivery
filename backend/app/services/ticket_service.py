@@ -256,13 +256,25 @@ class TicketService:
             ticket.urgency = urgency
 
         if impact is not None or urgency is not None:
-            cell = self.db.scalar(
-                select(PriorityMatrix).where(
-                    PriorityMatrix.catalog_id == ticket.catalog_id,
-                    PriorityMatrix.impact == ticket.impact,
-                    PriorityMatrix.urgency == ticket.urgency,
+            cell = None
+            if ticket.category_id is not None:
+                cell = self.db.scalar(
+                    select(PriorityMatrix).where(
+                        PriorityMatrix.catalog_id == ticket.catalog_id,
+                        PriorityMatrix.category_id == ticket.category_id,
+                        PriorityMatrix.impact == ticket.impact,
+                        PriorityMatrix.urgency == ticket.urgency,
+                    )
                 )
-            )
+            if cell is None:
+                cell = self.db.scalar(
+                    select(PriorityMatrix).where(
+                        PriorityMatrix.catalog_id == ticket.catalog_id,
+                        PriorityMatrix.category_id.is_(None),
+                        PriorityMatrix.impact == ticket.impact,
+                        PriorityMatrix.urgency == ticket.urgency,
+                    )
+                )
             if cell is not None:
                 ticket.priority_code = cell.priority_code
                 ticket.sla_target_minutes = cell.sla_resolution_minutes

@@ -3,6 +3,9 @@ import { ExternalLink, Laptop, Plus, ShieldCheck } from "lucide-react";
 
 interface CatalogItem {
   id: string;
+  category_id?: string | null;
+  ticket_type?: "incidente" | "solicitud";
+  script_template?: string | null;
   name: string;
   description: string | null;
   requires_approval: boolean;
@@ -36,6 +39,8 @@ export function ServiceCatalogPortal({
   const [message, setMessage] = useState<string | null>(null);
   const [showAddService, setShowAddService] = useState(false);
   const [showAddLink, setShowAddLink] = useState(false);
+  const [requestingItem, setRequestingItem] = useState<CatalogItem | null>(null);
+  const [requestDescription, setRequestDescription] = useState("");
 
   const [svcName, setSvcName] = useState("");
   const [svcDesc, setSvcDesc] = useState("");
@@ -106,16 +111,27 @@ export function ServiceCatalogPortal({
     }
   };
 
-  const requestService = async (item: CatalogItem) => {
+  const openRequestFlow = (item: CatalogItem) => {
+    if (item.script_template) {
+      setRequestingItem(item);
+      setRequestDescription(item.script_template);
+    } else {
+      void submitServiceRequest(item, `Solicitud de servicio: ${item.name}`);
+    }
+  };
+
+  const submitServiceRequest = async (item: CatalogItem, desc: string) => {
     const res = await fetch(`/api/v1/catalog-items/${item.id}/request`, {
       method: "POST",
       headers: hdr,
-      body: JSON.stringify({ description: `Solicitud de servicio: ${item.name}` }),
+      body: JSON.stringify({ description: desc.trim() || `Solicitud de servicio: ${item.name}` }),
     });
     if (res.ok) {
       const data = await res.json();
+      setRequestingItem(null);
+      setRequestDescription("");
       setMessage(
-        `Solicitud ${data.ticket_number} creada.` +
+        `Ticket ${data.ticket_number} creado.` +
           (data.approval ? " Se envió correo de aprobación a tu Manager." : "")
       );
     }
@@ -252,6 +268,39 @@ export function ServiceCatalogPortal({
         </div>
       )}
 
+      {requestingItem && (
+        <div className="rounded-2xl border border-violet-200 bg-white p-5 shadow-xs space-y-3">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-semibold text-slate-900">
+              Información requerida para: <span className="text-violet-700">{requestingItem.name}</span>
+            </p>
+            <button
+              type="button"
+              onClick={() => setRequestingItem(null)}
+              className="text-xs font-medium text-slate-500 hover:text-slate-800"
+            >
+              Cancelar
+            </button>
+          </div>
+          <p className="text-xs text-slate-500">
+            Completa los datos solicitados en el guión para que el ingeniero pueda atender tu caso más rápido:
+          </p>
+          <textarea
+            rows={5}
+            value={requestDescription}
+            onChange={(e) => setRequestDescription(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs"
+          />
+          <button
+            type="button"
+            onClick={() => submitServiceRequest(requestingItem, requestDescription)}
+            className="gradient-primary rounded-full px-5 py-2 text-xs font-semibold text-white"
+          >
+            Enviar Solicitud / Reporte
+          </button>
+        </div>
+      )}
+
       {items.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-slate-300 bg-[#FAFAFC] p-10 text-center">
           <p className="text-sm font-semibold text-slate-800">
@@ -288,7 +337,7 @@ export function ServiceCatalogPortal({
               </div>
               <button
                 type="button"
-                onClick={() => requestService(item)}
+                onClick={() => openRequestFlow(item)}
                 className="mt-4 w-full cursor-pointer rounded-full border border-slate-200 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
               >
                 Solicitar Servicio

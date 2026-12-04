@@ -18,11 +18,16 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
       parent_id: string | null;
       default_ticket_type: "incidente" | "solicitud";
       default_priority_code: string;
+      script_template: string | null;
     }>
   >([]);
   const [newCatName, setNewCatName] = useState("");
   const [newCatParentId, setNewCatParentId] = useState("");
   const [newCatType, setNewCatType] = useState<"incidente" | "solicitud">("incidente");
+  const [newCatScript, setNewCatScript] = useState("");
+  const [selectedSubcatId, setSelectedSubcatId] = useState<string>("");
+  const [editSubcatType, setEditSubcatType] = useState<"incidente" | "solicitud">("incidente");
+  const [editSubcatScript, setEditSubcatScript] = useState("");
   const [matrix, setMatrix] = useState<
     Array<{
       id?: string;
@@ -61,14 +66,20 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
     Authorization: `Bearer ${token}`,
   };
 
+  const loadMatrix = (subcatId: string) => {
+    if (!catalogId) return;
+    const qs = subcatId ? `?category_id=${subcatId}` : "";
+    fetch(`/api/v1/catalogs/${catalogId}/priority-matrix${qs}`, { headers: hdr })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setMatrix);
+  };
+
   const loadCategoriesAndMatrix = () => {
     if (!catalogId) return;
     fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers: hdr })
       .then((r) => (r.ok ? r.json() : []))
       .then(setCategories);
-    fetch(`/api/v1/catalogs/${catalogId}/priority-matrix`, { headers: hdr })
-      .then((r) => (r.ok ? r.json() : []))
-      .then(setMatrix);
+    loadMatrix(selectedSubcatId);
   };
 
   useEffect(() => {
@@ -78,28 +89,60 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
       .then(setAdDomains);
   }, [catalogId]);
 
+  useEffect(() => {
+    loadMatrix(selectedSubcatId);
+    const sub = categories.find((c) => c.id === selectedSubcatId);
+    if (sub) {
+      setEditSubcatType(sub.default_ticket_type);
+      setEditSubcatScript(sub.script_template ?? "");
+    }
+  }, [selectedSubcatId]);
+
   const addCategory = async () => {
     if (!newCatName.trim() || !catalogId) return;
+    const isSub = Boolean(newCatParentId);
     const res = await fetch(`/api/v1/catalogs/${catalogId}/categories`, {
       method: "POST",
       headers: hdr,
       body: JSON.stringify({
         name: newCatName.trim(),
         parent_id: newCatParentId || null,
-        default_ticket_type: newCatType,
+        default_ticket_type: isSub ? newCatType : "incidente",
+        script_template: isSub && newCatScript.trim() ? newCatScript.trim() : null,
       }),
     });
     if (res.ok) {
+      const created = await res.json();
       setNewCatName("");
-      setNewCatParentId("");
+      setNewCatScript("");
+      if (isSub && created.id) {
+        setSelectedSubcatId(created.id);
+      }
       loadCategoriesAndMatrix();
-      setMsg("Categoría / Subcategoría agregada.");
+      setMsg(isSub ? "Subcategoría agregada." : "Categoría principal agregada.");
+    }
+  };
+
+  const saveSubcategoryConfig = async () => {
+    if (!catalogId || !selectedSubcatId) return;
+    const res = await fetch(`/api/v1/catalogs/${catalogId}/categories/${selectedSubcatId}`, {
+      method: "PATCH",
+      headers: hdr,
+      body: JSON.stringify({
+        default_ticket_type: editSubcatType,
+        script_template: editSubcatScript.trim() || null,
+      }),
+    });
+    if (res.ok) {
+      loadCategoriesAndMatrix();
+      setMsg("Clasificación y guión de la subcategoría guardados.");
     }
   };
 
   const applyRecommendedMatrix = async () => {
     if (!catalogId) return;
-    const res = await fetch(`/api/v1/catalogs/${catalogId}/priority-matrix/apply-recommended`, {
+    const qs = selectedSubcatId ? `?category_id=${selectedSubcatId}` : "";
+    const res = await fetch(`/api/v1/catalogs/${catalogId}/priority-matrix/apply-recommended${qs}`, {
       method: "POST",
       headers: hdr,
     });
@@ -112,7 +155,8 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
 
   const saveMatrix = async () => {
     if (!catalogId || matrix.length === 0) return;
-    const res = await fetch(`/api/v1/catalogs/${catalogId}/priority-matrix`, {
+    const qs = selectedSubcatId ? `?category_id=${selectedSubcatId}` : "";
+    const res = await fetch(`/api/v1/catalogs/${catalogId}/priority-matrix${qs}`, {
       method: "PUT",
       headers: hdr,
       body: JSON.stringify(
@@ -296,12 +340,16 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
                 Categorías y Subcategorías del Catálogo
               </h3>
               <p className="text-xs text-slate-500">
-                Define si cada categoría o subcategoría genera por detrás un Incidente (INC) o una Solicitud (SOL).
+                La categoría principal agrupa; la subcategoría define si es Incidente (INC) o Solicitud (SOL), su guión al usuario y su matriz de SLA.
               </p>
               <div className="grid gap-2 sm:grid-cols-2">
                 <input
                   type="text"
-                  placeholder="Nombre (ej. VPN, Laptop)"
+                  placeholder={
+                    newCatParentId
+                      ? "Subcategoría (ej. Mi computadora no enciende)"
+                      : "Categoría principal (ej. Laptop, Redes)"
+                  }
                   value={newCatName}
                   onChange={(e) => setNewCatName(e.target.value)}
                   className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
@@ -321,78 +369,156 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
                     ))}
                 </select>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={newCatType}
-                  onChange={(e) => setNewCatType(e.target.value as "incidente" | "solicitud")}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                >
-                  <option value="incidente">Tipo: Incidente (INC)</option>
-                  <option value="solicitud">Tipo: Solicitud (SOL)</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={addCategory}
-                  className="gradient-primary rounded-full px-4 py-2 text-xs font-semibold text-white"
-                >
-                  + Agregar
-                </button>
-              </div>
+              {newCatParentId && (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <select
+                    value={newCatType}
+                    onChange={(e) => setNewCatType(e.target.value as "incidente" | "solicitud")}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="incidente">Clasificación: Incidente (INC)</option>
+                    <option value="solicitud">Clasificación: Solicitud (SOL)</option>
+                  </select>
+                  <textarea
+                    rows={3}
+                    placeholder="Guión / Template para el usuario (ej. 1. ¿El cargador enciende LED?&#10;2. Número de serie o etiqueta del equipo:)"
+                    value={newCatScript}
+                    onChange={(e) => setNewCatScript(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={addCategory}
+                className="gradient-primary rounded-full px-4 py-2 text-xs font-semibold text-white"
+              >
+                + Agregar {newCatParentId ? "Subcategoría" : "Categoría"}
+              </button>
+
               <div className="flex flex-wrap gap-1.5 pt-1">
-                {categories.map((c) => {
-                  const parent = c.parent_id
-                    ? categories.find((p) => p.id === c.parent_id)?.name
-                    : null;
-                  return (
+                {categories
+                  .filter((c) => !c.parent_id)
+                  .map((c) => (
                     <span
                       key={c.id}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
+                      className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700"
                     >
-                      {parent ? `${parent} › ${c.name}` : c.name}
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
-                          c.default_ticket_type === "incidente"
-                            ? "bg-orange-100 text-orange-700"
-                            : "bg-violet-100 text-violet-700"
+                      {c.name}
+                    </span>
+                  ))}
+                {categories
+                  .filter((c) => Boolean(c.parent_id))
+                  .map((c) => {
+                    const parent = categories.find((p) => p.id === c.parent_id)?.name;
+                    const active = selectedSubcatId === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSelectedSubcatId(active ? "" : c.id)}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                          active
+                            ? "border-violet-600 bg-violet-50 text-violet-900"
+                            : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
                         }`}
                       >
-                        {c.default_ticket_type === "incidente" ? "INC" : "SOL"}
-                      </span>
-                    </span>
-                  );
-                })}
+                        {parent ? `${parent} › ${c.name}` : c.name}
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                            c.default_ticket_type === "incidente"
+                              ? "bg-orange-100 text-orange-700"
+                              : "bg-violet-100 text-violet-700"
+                          }`}
+                        >
+                          {c.default_ticket_type === "incidente" ? "INC" : "SOL"}
+                        </span>
+                      </button>
+                    );
+                  })}
               </div>
             </div>
 
             <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-              <h3 className="text-sm font-semibold text-slate-900">
-                Campos Obligatorios al Categorizar / Asignar (Triage)
-              </h3>
-              {[
-                { key: "category_id", label: "Categoría / Subcategoría obligatoria" },
-                { key: "assignee_id", label: "Ingeniero asignado obligatorio" },
-                { key: "priority_code", label: "Prioridad / SLA obligatorio" },
-              ].map((f) => (
-                <label key={f.key} className="flex items-center gap-2 text-xs text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={reqTriage.includes(f.key)}
+              {selectedSubcatId ? (
+                <>
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Configurar Subcategoría:{" "}
+                      <span className="text-violet-700">
+                        {categories.find((c) => c.id === selectedSubcatId)?.name}
+                      </span>
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSubcatId("")}
+                      className="text-[11px] font-medium text-slate-500 hover:text-slate-800"
+                    >
+                      Ver matriz base
+                    </button>
+                  </div>
+                  <select
+                    value={editSubcatType}
                     onChange={(e) =>
-                      setReqTriage((prev) =>
-                        e.target.checked ? [...prev, f.key] : prev.filter((x) => x !== f.key)
-                      )
+                      setEditSubcatType(e.target.value as "incidente" | "solicitud")
                     }
-                  />
-                  {f.label}
-                </label>
-              ))}
-              <button
-                type="button"
-                onClick={saveTriage}
-                className="gradient-primary rounded-full px-5 py-2 text-xs font-semibold text-white"
-              >
-                Guardar Reglas de Triage
-              </button>
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                  >
+                    <option value="incidente">Clasificación: Incidente (INC)</option>
+                    <option value="solicitud">Clasificación: Solicitud (SOL)</option>
+                  </select>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                      Guión / Template que se pedirá al usuario al reportar esta subcategoría
+                    </label>
+                    <textarea
+                      rows={4}
+                      placeholder="Ej. 1. ¿El cargador enciende LED?&#10;2. ¿Probaste otro tomacorriente?&#10;3. Número de activo o serie:"
+                      value={editSubcatScript}
+                      onChange={(e) => setEditSubcatScript(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={saveSubcategoryConfig}
+                    className="gradient-primary rounded-full px-5 py-2 text-xs font-semibold text-white"
+                  >
+                    Guardar Clasificación y Guión
+                  </button>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Campos Obligatorios al Categorizar / Asignar (Triage)
+                  </h3>
+                  {[
+                    { key: "category_id", label: "Categoría / Subcategoría obligatoria" },
+                    { key: "assignee_id", label: "Ingeniero asignado obligatorio" },
+                    { key: "priority_code", label: "Prioridad / SLA obligatorio" },
+                  ].map((f) => (
+                    <label key={f.key} className="flex items-center gap-2 text-xs text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={reqTriage.includes(f.key)}
+                        onChange={(e) =>
+                          setReqTriage((prev) =>
+                            e.target.checked ? [...prev, f.key] : prev.filter((x) => x !== f.key)
+                          )
+                        }
+                      />
+                      {f.label}
+                    </label>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={saveTriage}
+                    className="gradient-primary rounded-full px-5 py-2 text-xs font-semibold text-white"
+                  >
+                    Guardar Reglas de Triage
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -400,10 +526,15 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Matriz de Prioridad y SLA (Impacto × Urgencia)
+                  Matriz de Prioridad y SLA (Impacto × Urgencia) ·{" "}
+                  <span className="text-violet-700">
+                    {selectedSubcatId
+                      ? `Subcategoría: ${categories.find((c) => c.id === selectedSubcatId)?.name}`
+                      : "Base del Catálogo"}
+                  </span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Cuando el ingeniero actualiza el Impacto y la Urgencia del ticket, el sistema calcula automáticamente la prioridad y los minutos de SLA.
+                  Haz clic en una subcategoría arriba para personalizar su propia matriz de SLA o edita la matriz base del catálogo.
                 </p>
               </div>
               <div className="flex gap-2">
