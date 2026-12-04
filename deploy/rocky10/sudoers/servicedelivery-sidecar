@@ -1,0 +1,7 @@
+# Sudoers de mínimo privilegio para el Sidecar (puerto 5000)
+# Solo permite ejecutar los scripts/comandos exactos de la allowlist estática.
+servicedelivery-sidecar ALL=(root) NOPASSWD: /opt/servicedelivery/scripts/backup-db.sh
+servicedelivery-sidecar ALL=(root) NOPASSWD: /opt/servicedelivery/scripts/upgrade-rocky10.sh
+servicedelivery-sidecar ALL=(root) NOPASSWD: /usr/bin/systemctl restart servicedelivery-api.service
+servicedelivery-sidecar ALL=(root) NOPASSWD: /usr/bin/systemctl restart servicedelivery-scheduler.timer
+servicedelivery-sidecar ALL=(root) NOPASSWD: /usr/bin/systemctl restart nginx.service

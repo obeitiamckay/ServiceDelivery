@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ServiceDelivery Sidecar · Puerto 5000</title>
+  <style>
+    :root { --bg:#ffffff; --panel:#fafafc; --border:#e5e7eb; --text:#0f172a; --muted:#64748b; }
+    * { box-sizing: border-box; font-family: Inter, system-ui, -apple-system, sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); }
+    .grad { background: linear-gradient(135deg, #7c3aed 0%, #f97316 100%); color:#fff; border:none; }
+    .btn { cursor:pointer; border-radius:999px; padding:10px 20px; font-weight:600; font-size:13px; }
+    .btn-outline { background:#fff; border:1px solid var(--border); color:var(--text); }
+    .card { background:#fff; border:1px solid var(--border); border-radius:18px; padding:18px; }
+    .hidden { display:none !important; }
+    .badge { display:inline-block; padding:3px 10px; border-radius:999px; font-size:11px; font-weight:600; }
+    .ok { background:#ecfdf5; color:#047857; }
+    .err { background:#fef2f2; color:#b91c1c; }
+    .warn { background:#fffbeb; color:#b45309; }
+    pre { background:#0f172a; color:#e2e8f0; padding:14px; border-radius:14px; overflow:auto; font-size:12px; max-height:260px; }
+    input, select { border:1px solid var(--border); border-radius:12px; padding:9px 12px; font-size:13px; }
+  </style>
+</head>
+<body>
+  <div id="login-view" style="max-width:400px;margin:90px auto;padding:24px;" class="card">
+    <h2 style="margin:0 0 6px;">Consola Sidecar · Puerto 5000</h2>
+    <p style="margin:0 0 18px;font-size:13px;color:var(--muted);">Monitoreo independiente y mantenimiento seguro</p>
+    <div id="login-err" class="hidden" style="color:#b91c1c;font-size:12px;margin-bottom:10px;"></div>
+    <input id="u" placeholder="Operador (ej. ops_admin)" style="width:100%;margin-bottom:10px;" />
+    <input id="p" type="password" placeholder="Contraseña" style="width:100%;margin-bottom:14px;" />
+    <button onclick="login()" class="btn grad" style="width:100%;">Ingresar</button>
+  </div>
+
+  <div id="app-view" class="hidden" style="max-width:1180px;margin:0 auto;padding:24px;">
+    <header style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:20px;">
+      <div>
+        <h1 style="margin:0;font-size:20px;">ServiceDelivery Sidecar · Puerto 5000</h1>
+        <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">Proceso aislado · Zero Shell Injection</p>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button onclick="showTab('infra')" class="btn btn-outline">Infraestructura</button>
+        <button onclick="showTab('logs')" class="btn btn-outline">Análisis de Logs</button>
+        <button onclick="showTab('maint')" class="btn grad">Mantenimiento</button>
+        <button onclick="logout()" class="btn btn-outline">Salir</button>
+      </div>
+    </header>
+
+    <section id="tab-infra" style="display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));"></section>
+
+    <section id="tab-logs" class="hidden">
+      <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
+        <select id="log-level">
+          <option value="">Todos los niveles</option>
+          <option value="ERROR">ERROR</option>
+          <option value="CRITICAL">CRITICAL</option>
+          <option value="WARNING">WARNING</option>
+          <option value="INFO">INFO</option>
+        </select>
+        <input id="log-query" placeholder="Buscar texto o request_id..." style="flex:1;min-width:200px;" />
+        <button onclick="loadLogs()" class="btn grad">Analizar Logs</button>
+      </div>
+      <div id="log-insights" style="margin-bottom:14px;display:grid;gap:10px;"></div>
+      <div id="log-entries" class="card" style="max-height:420px;overflow:auto;font-size:12px;"></div>
+    </section>
+
+    <section id="tab-maint" class="hidden">
+      <div id="maint-buttons" style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px;"></div>
+      <div class="card" style="margin-bottom:16px;">
+        <p style="margin:0 0 8px;font-weight:600;font-size:13px;">Salida en Tiempo Real (stdout / stderr)</p>
+        <pre id="maint-output">Selecciona una acción de mantenimiento...</pre>
+      </div>
+      <div class="card">
+        <p style="margin:0 0 8px;font-weight:600;font-size:13px;">Bitácora de Auditoría</p>
+        <div id="maint-audit" style="font-size:12px;"></div>
+      </div>
+    </section>
+  </div>
+
+<script>
+let TOKEN = sessionStorage.getItem("sidecar_token") || "";
+const EP = {
+  git_status: "/api/maintenance/git-status",
+  backup_db: "/api/maintenance/backup-db",
+  upgrade_app: "/api/maintenance/upgrade-app",
+  restart_api: "/api/maintenance/restart-api",
+  restart_scheduler: "/api/maintenance/restart-scheduler",
+  restart_nginx: "/api/maintenance/restart-nginx",
+};
+
+function hdr() { return { "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json" }; }
+
+async function login() {
+  const r = await fetch("/api/auth/login", {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value })
+  });
+  if (!r.ok) {
+    const e = document.getElementById("login-err");
+    e.textContent = "Credenciales inválidas"; e.classList.remove("hidden"); return;
+  }
+  const d = await r.json();
+  TOKEN = d.access_token;
+  sessionStorage.setItem("sidecar_token", TOKEN);
+  initApp();
+}
+
+function logout() { sessionStorage.removeItem("sidecar_token"); TOKEN = ""; location.reload(); }
+
+function showTab(t) {
+  ["infra","logs","maint"].forEach(x => document.getElementById("tab-"+x).classList.toggle("hidden", x !== t));
+  if (t === "infra") loadInfra();
+  if (t === "logs") loadLogs();
+  if (t === "maint") loadMaint();
+}
+
+async function loadInfra() {
+  const r = await fetch("/api/infra/snapshot", { headers: hdr() });
+  if (r.status === 401) return logout();
+  const d = await r.json();
+  const m = d.metrics, s = d.services;
+  document.getElementById("tab-infra").innerHTML = `
+    <div class="card"><div style="font-size:12px;color:var(--muted)">CPU (${m.cpu_cores} cores)</div><div style="font-size:26px;font-weight:700">${m.cpu_percent}%</div><div style="font-size:11px;color:var(--muted)">Load: ${m.load_average["1m"]} / ${m.load_average["5m"]} / ${m.load_average["15m"]}</div></div>
+    <div class="card"><div style="font-size:12px;color:var(--muted)">Memoria RAM</div><div style="font-size:26px;font-weight:700">${m.memory.percent}%</div><div style="font-size:11px;color:var(--muted)">${m.memory.used_mb} / ${m.memory.total_mb} MB</div></div>
+    <div class="card"><div style="font-size:12px;color:var(--muted)">Disco (/)</div><div style="font-size:26px;font-weight:700">${m.disk_root.percent}%</div><div style="font-size:11px;color:var(--muted)">${m.disk_root.used_gb} / ${m.disk_root.total_gb} GB</div></div>
+    <div class="card"><div style="font-size:12px;color:var(--muted)">Salud de Servicios</div>
+      <div style="margin-top:8px;font-size:12px;">App Principal (:8000): <span class="badge ${s.main_app.status==='healthy'?'ok':'err'}">${s.main_app.status}</span></div>
+      <div style="margin-top:6px;font-size:12px;">PostgreSQL 17 (:5432): <span class="badge ${s.postgresql.status==='healthy'?'ok':'err'}">${s.postgresql.status}</span></div>
+    </div>`;
+}
+
+async function loadLogs() {
+  const lvl = document.getElementById("log-level").value;
+  const q = document.getElementById("log-query").value;
+  const p = new URLSearchParams();
+  if (lvl) p.set("level", lvl);
+  if (q) p.set("query", q);
+  const r = await fetch("/api/logs?" + p.toString(), { headers: hdr() });
+  if (r.status === 401) return logout();
+  const d = await r.json();
+  document.getElementById("log-insights").innerHTML = d.insights.map(i => `
+    <div class="card" style="border-color:#fed7aa;background:#fff7ed;">
+      <strong>${i.title} (${i.count}x)</strong>
+      <p style="margin:6px 0 0;font-size:12px;">Remediación: ${i.remediation}</p>
+    </div>`).join("");
+  document.getElementById("log-entries").innerHTML = d.entries.length === 0
+    ? "<p>Sin registros para este filtro.</p>"
+    : d.entries.map(e => `<div style="border-bottom:1px solid #f1f5f9;padding:6px 0;">
+        <span class="badge ${e.level==='ERROR'||e.level==='CRITICAL'?'err':e.level==='WARNING'?'warn':'ok'}">${e.level}</span>
+        <strong>${e.timestamp||''}</strong> [${e.service||''}] ${e.message||''}
+        ${e.traceback ? `<pre>${e.traceback}</pre>` : ""}
+      </div>`).join("");
+}
+
+async function loadMaint() {
+  const r = await fetch("/api/maintenance/actions", { headers: hdr() });
+  if (r.status === 401) return logout();
+  const d = await r.json();
+  document.getElementById("maint-buttons").innerHTML = d.actions.map(a =>
+    `<button onclick="execAction('${a.action_id}')" class="btn btn-outline">${a.label}</button>`).join("");
+  document.getElementById("maint-audit").innerHTML = d.audit.map(x =>
+    `<div>${x.timestamp} · <strong>${x.operator}</strong> → ${x.action_id} (rc=${x.returncode})</div>`).join("");
+}
+
+async function execAction(id) {
+  document.getElementById("maint-output").textContent = "Ejecutando " + id + "...";
+  const r = await fetch(EP[id], { method:"POST", headers: hdr() });
+  const d = await r.json();
+  document.getElementById("maint-output").textContent =
+    `Código de retorno: ${d.returncode}\n--- STDOUT ---\n${d.stdout || '(vacío)'}\n--- STDERR ---\n${d.stderr || '(vacío)'}`;
+  loadMaint();
+}
+
+function initApp() {
+  document.getElementById("login-view").classList.add("hidden");
+  document.getElementById("app-view").classList.remove("hidden");
+  showTab("infra");
+}
+if (TOKEN) initApp();
+</script>
+</body>
+</html>

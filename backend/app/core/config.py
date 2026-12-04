@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     max_media_upload_bytes: int = 250 * 1024 * 1024
     media_chunk_size: int = 64 * 1024  # 64 KiB streaming chunks
 
+    # Observabilidad y logs estructurados
+    log_dir: str = "logs"
+    log_level: str = "INFO"
+    log_max_bytes: int = 20 * 1024 * 1024  # 20 MB por archivo
+    log_backup_count: int = 10
+
 
 @lru_cache
 def get_settings() -> Settings:

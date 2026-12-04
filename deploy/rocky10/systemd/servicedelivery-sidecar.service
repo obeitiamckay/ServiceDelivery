@@ -1,0 +1,17 @@
+[Unit]
+Description=ServiceDelivery Sidecar Monitoring & Maintenance Console (Port 5000)
+After=network.target
+
+[Service]
+Type=simple
+User=servicedelivery-sidecar
+Group=servicedelivery-sidecar
+SupplementaryGroups=servicedelivery
+WorkingDirectory=/opt/servicedelivery-sidecar
+EnvironmentFile=/etc/servicedelivery/sidecar.env
+ExecStart=/opt/servicedelivery-sidecar/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 5000 --workers 1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
