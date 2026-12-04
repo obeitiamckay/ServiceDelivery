@@ -32,8 +32,8 @@ chmod 755 /opt/servicedelivery /opt/servicedelivery-sidecar
 if [[ "$APP_ROOT" != "/opt/servicedelivery" ]]; then
   cp -r "$APP_ROOT/backend"/* /opt/servicedelivery/backend/
   cp -r "$APP_ROOT/frontend"/* /opt/servicedelivery/frontend/
-  cp -r "$APP_ROOT/deploy/rocky10/scripts"/* /opt/servicedelivery/scripts/
 fi
+cp -r "$APP_ROOT/deploy/rocky10/scripts"/* /opt/servicedelivery/scripts/
 cp -r "$APP_ROOT/sidecar"/* /opt/servicedelivery-sidecar/
 chmod +x /opt/servicedelivery/scripts/*.sh
 
