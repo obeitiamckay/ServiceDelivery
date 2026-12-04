@@ -27,6 +27,7 @@ router = APIRouter()
 
 
 class CatalogItemCreate(BaseModel):
+    category_id: uuid.UUID | None = None
     name: str = Field(min_length=2, max_length=150)
     description: str | None = None
     icon_name: str = "laptop"
@@ -107,16 +108,27 @@ def request_catalog_item(
     if item is None:
         raise HTTPException(status_code=404, detail="Servicio no encontrado")
 
+    from app.db.models import TicketCategory
+
+    resolved_type = "solicitud"
+    resolved_prio = item.default_priority_code
+    if item.category_id:
+        cat = db.scalar(select(TicketCategory).where(TicketCategory.id == item.category_id))
+        if cat is not None:
+            resolved_type = cat.default_ticket_type
+            resolved_prio = cat.default_priority_code
+
     client_ip = _detect_client_ip(request)
     device_name = _detect_device_name(request, client_ip)
     svc = TicketService(db)
     ticket = svc.create_ticket(
         catalog_id=item.catalog_id,
-        ticket_type="solicitud",
-        title=payload.title or f"Solicitud: {item.name}",
+        ticket_type=resolved_type,
+        title=payload.title or f"{item.name}",
         description=payload.description,
         requester=current_user,
-        priority_code=item.default_priority_code,
+        priority_code=resolved_prio,
+        category_id=item.category_id,
         client_ip=client_ip,
         device_name=device_name,
         custom_fields={"service_item_id": str(item.id), **payload.custom_fields},

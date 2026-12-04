@@ -5,6 +5,7 @@ interface SlaFlag {
   percent: number;
   flag: "green" | "yellow" | "orange" | "red";
   label: string;
+  target_minutes?: number;
 }
 
 interface TicketItem {
@@ -15,6 +16,9 @@ interface TicketItem {
   description: string;
   status_code: string;
   priority_code: string;
+  impact?: "alto" | "medio" | "bajo" | null;
+  urgency?: "critica" | "moderada" | "nula" | null;
+  category_id?: string | null;
   client_ip: string | null;
   device_name: string | null;
   time_to_assign_seconds: number;
@@ -43,6 +47,15 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
   const [selected, setSelected] = useState<TicketItem | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
+  // Engineer triage state
+  const [categories, setCategories] = useState<
+    Array<{ id: string; name: string; parent_id: string | null }>
+  >([]);
+  const [triageCategoryId, setTriageCategoryId] = useState("");
+  const [triageImpact, setTriageImpact] = useState<"alto" | "medio" | "bajo">("medio");
+  const [triageUrgency, setTriageUrgency] = useState<"critica" | "moderada" | "nula">("moderada");
+  const [triageMsg, setTriageMsg] = useState<string | null>(null);
+
   // 4-field simple form
   const [ticketType, setTicketType] = useState<"incidente" | "solicitud">("incidente");
   const [title, setTitle] = useState("");
@@ -54,15 +67,32 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
   const loadTickets = () => {
     fetch(`/api/v1/catalogs/${catalogId}/tickets`, { headers })
       .then((r) => (r.ok ? r.json() : []))
-      .then((rows) => {
+      .then((rows: TicketItem[]) => {
         setTickets(rows);
-        if (rows.length > 0 && !selected) setSelected(rows[0]);
+        if (selected) {
+          const updated = rows.find((r) => r.id === selected.id);
+          if (updated) setSelected(updated);
+        } else if (rows.length > 0) {
+          setSelected(rows[0]);
+        }
       });
   };
 
   useEffect(() => {
     loadTickets();
+    fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setCategories);
   }, [catalogId]);
+
+  useEffect(() => {
+    if (selected) {
+      setTriageCategoryId(selected.category_id ?? "");
+      setTriageImpact(selected.impact ?? "medio");
+      setTriageUrgency(selected.urgency ?? "moderada");
+      setTriageMsg(null);
+    }
+  }, [selected?.id]);
 
   const handleCreate = async () => {
     if (!title.trim() || !description.trim()) return;
@@ -101,6 +131,30 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
       body: JSON.stringify({ action }),
     });
     loadTickets();
+  };
+
+  const handleTriageUpdate = async () => {
+    if (!selected) return;
+    setTriageMsg(null);
+    const res = await fetch(`/api/v1/tickets/${selected.id}/triage`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({
+        category_id: triageCategoryId || null,
+        impact: triageImpact,
+        urgency: triageUrgency,
+      }),
+    });
+    if (res.ok) {
+      const updated: TicketItem = await res.json();
+      setSelected(updated);
+      setTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setTriageMsg(
+        `Triage actualizado: Prioridad ${updated.priority_code.toUpperCase()} · SLA ${
+          updated.sla_flag.target_minutes ?? "-"
+        } min.`
+      );
+    }
   };
 
   return (
@@ -226,8 +280,66 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
                 <span>Cronometraje del Ciclo de Vida</span>
               </div>
               <p>Equipo: {selected.device_name ?? "N/D"} · IP: {selected.client_ip ?? "N/D"}</p>
+              <p>
+                Impacto: <span className="font-medium capitalize">{selected.impact ?? "medio"}</span> ·
+                Urgencia: <span className="font-medium capitalize">{selected.urgency ?? "moderada"}</span> ·
+                SLA Objetivo: <span className="font-medium">{selected.sla_flag.target_minutes ?? "-"} min</span>
+              </p>
               <p>Asignación: {selected.time_to_assign_seconds}s · Atención: {selected.active_handling_seconds}s</p>
               <p>Espera Usuario: {selected.wait_user_seconds}s · Proveedor: {selected.wait_vendor_seconds}s</p>
+            </div>
+
+            <div className="mt-4 space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
+              <p className="font-semibold text-slate-900">
+                Triage del Ingeniero · Impacto × Urgencia → SLA
+              </p>
+              <select
+                value={triageCategoryId}
+                onChange={(e) => setTriageCategoryId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+              >
+                <option value="">Sin categoría / subcategoría</option>
+                {categories.map((c) => {
+                  const parent = c.parent_id
+                    ? categories.find((p) => p.id === c.parent_id)?.name
+                    : null;
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {parent ? `${parent} › ${c.name}` : c.name}
+                    </option>
+                  );
+                })}
+              </select>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={triageImpact}
+                  onChange={(e) => setTriageImpact(e.target.value as "alto" | "medio" | "bajo")}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                >
+                  <option value="alto">Impacto: Alto</option>
+                  <option value="medio">Impacto: Medio</option>
+                  <option value="bajo">Impacto: Bajo</option>
+                </select>
+                <select
+                  value={triageUrgency}
+                  onChange={(e) =>
+                    setTriageUrgency(e.target.value as "critica" | "moderada" | "nula")
+                  }
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                >
+                  <option value="critica">Urgencia: Crítica</option>
+                  <option value="moderada">Urgencia: Moderada</option>
+                  <option value="nula">Urgencia: Nula</option>
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={handleTriageUpdate}
+                className="gradient-primary w-full rounded-full px-4 py-2 text-xs font-semibold text-white"
+              >
+                Actualizar Triage y SLA
+              </button>
+              {triageMsg && <p className="text-[11px] font-medium text-emerald-700">{triageMsg}</p>}
             </div>
 
             {selected.status_code === "resuelto" && (

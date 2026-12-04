@@ -206,6 +206,10 @@ class TicketCategory(Base):
     )
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    default_ticket_type: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="incidente"
+    )  # 'incidente' | 'solicitud'
+    default_priority_code: Mapped[str] = mapped_column(String(64), nullable=False, default="media")
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
@@ -423,6 +427,8 @@ class Ticket(Base):
 
     status_code: Mapped[str] = mapped_column(String(64), nullable=False, default="nuevo", index=True)
     priority_code: Mapped[str] = mapped_column(String(64), nullable=False, default="media")
+    impact: Mapped[str] = mapped_column(String(20), nullable=False, default="medio")
+    urgency: Mapped[str] = mapped_column(String(20), nullable=False, default="moderada")
     category_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("ticket_categories.id", ondelete="SET NULL"), nullable=True
     )
@@ -621,6 +627,9 @@ class ServiceCatalogItem(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     catalog_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ticket_categories.id", ondelete="SET NULL"), nullable=True
     )
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -826,6 +835,23 @@ class ScheduledReport(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PriorityMatrix(Base):
+    """Parameterizable Impact x Urgency -> Priority + SLA matrix per catalog."""
+
+    __tablename__ = "priority_matrix"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+    )
+    impact: Mapped[str] = mapped_column(String(20), nullable=False)  # 'alto' | 'medio' | 'bajo'
+    urgency: Mapped[str] = mapped_column(String(20), nullable=False)  # 'critica' | 'moderada' | 'nula'
+    priority_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    sla_response_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    sla_resolution_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+
 
 
 

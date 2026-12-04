@@ -25,6 +25,14 @@ export function ServiceCatalogPortal({
 }) {
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [links, setLinks] = useState<SharepointItem[]>([]);
+  const [categories, setCategories] = useState<
+    Array<{
+      id: string;
+      name: string;
+      parent_id: string | null;
+      default_ticket_type: "incidente" | "solicitud";
+    }>
+  >([]);
   const [message, setMessage] = useState<string | null>(null);
   const [showAddService, setShowAddService] = useState(false);
   const [showAddLink, setShowAddLink] = useState(false);
@@ -32,6 +40,7 @@ export function ServiceCatalogPortal({
   const [svcName, setSvcName] = useState("");
   const [svcDesc, setSvcDesc] = useState("");
   const [svcSla, setSvcSla] = useState("4 horas");
+  const [svcCategoryId, setSvcCategoryId] = useState("");
   const [svcApproval, setSvcApproval] = useState(false);
 
   const [spTitle, setSpTitle] = useState("");
@@ -49,6 +58,9 @@ export function ServiceCatalogPortal({
     fetch(`/api/v1/catalogs/${catalogId}/sharepoint-links`)
       .then((r) => (r.ok ? r.json() : []))
       .then(setLinks);
+    fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers: hdr })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setCategories);
   };
 
   useEffect(() => {
@@ -61,6 +73,7 @@ export function ServiceCatalogPortal({
       method: "POST",
       headers: hdr,
       body: JSON.stringify({
+        category_id: svcCategoryId || null,
         name: svcName.trim(),
         description: svcDesc.trim() || null,
         requires_approval: svcApproval,
@@ -70,6 +83,7 @@ export function ServiceCatalogPortal({
     if (res.ok) {
       setSvcName("");
       setSvcDesc("");
+      setSvcCategoryId("");
       setShowAddService(false);
       setMessage("Servicio publicado en el catálogo.");
       loadAll();
@@ -168,6 +182,29 @@ export function ServiceCatalogPortal({
             onChange={(e) => setSvcDesc(e.target.value)}
             className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs"
           />
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-600">
+              Categoría / Subcategoría (define por detrás si genera Incidente o Solicitud)
+            </label>
+            <select
+              value={svcCategoryId}
+              onChange={(e) => setSvcCategoryId(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-xs"
+            >
+              <option value="">Sin categoría (por defecto Solicitud)</option>
+              {categories.map((c) => {
+                const parent = c.parent_id
+                  ? categories.find((p) => p.id === c.parent_id)?.name
+                  : null;
+                return (
+                  <option key={c.id} value={c.id}>
+                    {parent ? `${parent} › ${c.name}` : c.name} (
+                    {c.default_ticket_type === "incidente" ? "INC" : "SOL"})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
           <label className="flex items-center gap-2 text-xs text-slate-700">
             <input
               type="checkbox"

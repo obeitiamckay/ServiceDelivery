@@ -91,6 +91,9 @@ def _serialize_ticket(ticket: Ticket) -> dict[str, Any]:
         "description": ticket.description,
         "status_code": ticket.status_code,
         "priority_code": ticket.priority_code,
+        "impact": ticket.impact,
+        "urgency": ticket.urgency,
+        "category_id": str(ticket.category_id) if ticket.category_id else None,
         "requester_id": str(ticket.requester_id),
         "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
         "approver_id": str(ticket.approver_id) if ticket.approver_id else None,
@@ -295,6 +298,8 @@ def transition_ticket_status(
 class TicketTriageRequest(BaseModel):
     category_id: uuid.UUID | None = None
     priority_code: str | None = None
+    impact: Literal["alto", "medio", "bajo"] | None = None
+    urgency: Literal["critica", "moderada", "nula"] | None = None
     assignee_id: uuid.UUID | None = None
     custom_fields: dict[str, Any] | None = None
 
@@ -318,6 +323,8 @@ def triage_ticket(
         actor=current_user,
         category_id=payload.category_id,
         priority_code=payload.priority_code,
+        impact=payload.impact,
+        urgency=payload.urgency,
         assignee_id=payload.assignee_id,
         custom_fields=payload.custom_fields,
     )

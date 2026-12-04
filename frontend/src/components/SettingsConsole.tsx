@@ -10,9 +10,29 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
   const [tab, setTab] = useState<"triage" | "ad" | "email" | "cmdb" | "maint">("triage");
   const [msg, setMsg] = useState<string | null>(null);
 
-  // Triage & Categories
-  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+  // Triage, Categories & Priority Matrix
+  const [categories, setCategories] = useState<
+    Array<{
+      id: string;
+      name: string;
+      parent_id: string | null;
+      default_ticket_type: "incidente" | "solicitud";
+      default_priority_code: string;
+    }>
+  >([]);
   const [newCatName, setNewCatName] = useState("");
+  const [newCatParentId, setNewCatParentId] = useState("");
+  const [newCatType, setNewCatType] = useState<"incidente" | "solicitud">("incidente");
+  const [matrix, setMatrix] = useState<
+    Array<{
+      id?: string;
+      impact: "alto" | "medio" | "bajo";
+      urgency: "critica" | "moderada" | "nula";
+      priority_code: string;
+      sla_response_minutes: number;
+      sla_resolution_minutes: number;
+    }>
+  >([]);
   const [reqTriage, setReqTriage] = useState<string[]>(["category_id", "assignee_id"]);
 
   // AD Auto-discover
@@ -41,12 +61,18 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
     Authorization: `Bearer ${token}`,
   };
 
+  const loadCategoriesAndMatrix = () => {
+    if (!catalogId) return;
+    fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers: hdr })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setCategories);
+    fetch(`/api/v1/catalogs/${catalogId}/priority-matrix`, { headers: hdr })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setMatrix);
+  };
+
   useEffect(() => {
-    if (catalogId) {
-      fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers: hdr })
-        .then((r) => (r.ok ? r.json() : []))
-        .then(setCategories);
-    }
+    loadCategoriesAndMatrix();
     fetch("/api/v1/ad/domains", { headers: hdr })
       .then((r) => (r.ok ? r.json() : []))
       .then(setAdDomains);
@@ -57,16 +83,63 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
     const res = await fetch(`/api/v1/catalogs/${catalogId}/categories`, {
       method: "POST",
       headers: hdr,
-      body: JSON.stringify({ name: newCatName.trim() }),
+      body: JSON.stringify({
+        name: newCatName.trim(),
+        parent_id: newCatParentId || null,
+        default_ticket_type: newCatType,
+      }),
     });
     if (res.ok) {
       setNewCatName("");
-      const rows = await fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers: hdr }).then(
-        (r) => r.json()
-      );
-      setCategories(rows);
-      setMsg("Categoría agregada.");
+      setNewCatParentId("");
+      loadCategoriesAndMatrix();
+      setMsg("Categoría / Subcategoría agregada.");
     }
+  };
+
+  const applyRecommendedMatrix = async () => {
+    if (!catalogId) return;
+    const res = await fetch(`/api/v1/catalogs/${catalogId}/priority-matrix/apply-recommended`, {
+      method: "POST",
+      headers: hdr,
+    });
+    if (res.ok) {
+      const rows = await res.json();
+      setMatrix(rows);
+      setMsg("Matriz de prioridad recomendada cargada.");
+    }
+  };
+
+  const saveMatrix = async () => {
+    if (!catalogId || matrix.length === 0) return;
+    const res = await fetch(`/api/v1/catalogs/${catalogId}/priority-matrix`, {
+      method: "PUT",
+      headers: hdr,
+      body: JSON.stringify(
+        matrix.map((m) => ({
+          impact: m.impact,
+          urgency: m.urgency,
+          priority_code: m.priority_code,
+          sla_response_minutes: Number(m.sla_response_minutes) || 15,
+          sla_resolution_minutes: Number(m.sla_resolution_minutes) || 60,
+        }))
+      ),
+    });
+    if (res.ok) {
+      setMatrix(await res.json());
+      setMsg("Matriz de Prioridad y SLA guardada.");
+    }
+  };
+
+  const updateMatrixField = (
+    impact: string,
+    urgency: string,
+    field: "priority_code" | "sla_resolution_minutes",
+    value: string | number
+  ) => {
+    setMatrix((prev) =>
+      prev.map((m) => (m.impact === impact && m.urgency === urgency ? { ...m, [field]: value } : m))
+    );
   };
 
   const saveTriage = async () => {
@@ -216,66 +289,208 @@ export function SettingsConsole({ catalogId, token }: SettingsConsoleProps) {
       )}
 
       {tab === "triage" && (
-        <div className="grid gap-6 md:grid-cols-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900">Categorías del Catálogo</h3>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                placeholder="Nueva categoría (ej. Redes, Hardware)"
-                value={newCatName}
-                onChange={(e) => setNewCatName(e.target.value)}
-                className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              />
+        <div className="space-y-6">
+          <div className="grid gap-6 md:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Categorías y Subcategorías del Catálogo
+              </h3>
+              <p className="text-xs text-slate-500">
+                Define si cada categoría o subcategoría genera por detrás un Incidente (INC) o una Solicitud (SOL).
+              </p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  placeholder="Nombre (ej. VPN, Laptop)"
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+                <select
+                  value={newCatParentId}
+                  onChange={(e) => setNewCatParentId(e.target.value)}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="">Categoría principal (raíz)</option>
+                  {categories
+                    .filter((c) => !c.parent_id)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Subcategoría de: {c.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={newCatType}
+                  onChange={(e) => setNewCatType(e.target.value as "incidente" | "solicitud")}
+                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                >
+                  <option value="incidente">Tipo: Incidente (INC)</option>
+                  <option value="solicitud">Tipo: Solicitud (SOL)</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={addCategory}
+                  className="gradient-primary rounded-full px-4 py-2 text-xs font-semibold text-white"
+                >
+                  + Agregar
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {categories.map((c) => {
+                  const parent = c.parent_id
+                    ? categories.find((p) => p.id === c.parent_id)?.name
+                    : null;
+                  return (
+                    <span
+                      key={c.id}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
+                    >
+                      {parent ? `${parent} › ${c.name}` : c.name}
+                      <span
+                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          c.default_ticket_type === "incidente"
+                            ? "bg-orange-100 text-orange-700"
+                            : "bg-violet-100 text-violet-700"
+                        }`}
+                      >
+                        {c.default_ticket_type === "incidente" ? "INC" : "SOL"}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Campos Obligatorios al Categorizar / Asignar (Triage)
+              </h3>
+              {[
+                { key: "category_id", label: "Categoría / Subcategoría obligatoria" },
+                { key: "assignee_id", label: "Ingeniero asignado obligatorio" },
+                { key: "priority_code", label: "Prioridad / SLA obligatorio" },
+              ].map((f) => (
+                <label key={f.key} className="flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={reqTriage.includes(f.key)}
+                    onChange={(e) =>
+                      setReqTriage((prev) =>
+                        e.target.checked ? [...prev, f.key] : prev.filter((x) => x !== f.key)
+                      )
+                    }
+                  />
+                  {f.label}
+                </label>
+              ))}
               <button
                 type="button"
-                onClick={addCategory}
-                className="gradient-primary rounded-full px-4 py-2 text-xs font-semibold text-white"
+                onClick={saveTriage}
+                className="gradient-primary rounded-full px-5 py-2 text-xs font-semibold text-white"
               >
-                + Agregar
+                Guardar Reglas de Triage
               </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {categories.map((c) => (
-                <span
-                  key={c.id}
-                  className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
-                >
-                  {c.name}
-                </span>
-              ))}
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Campos Obligatorios al Categorizar / Asignar (Triage)
-            </h3>
-            {[
-              { key: "category_id", label: "Categoría obligatoria" },
-              { key: "assignee_id", label: "Ingeniero asignado obligatorio" },
-              { key: "priority_code", label: "Prioridad / SLA obligatorio" },
-            ].map((f) => (
-              <label key={f.key} className="flex items-center gap-2 text-xs text-slate-700">
-                <input
-                  type="checkbox"
-                  checked={reqTriage.includes(f.key)}
-                  onChange={(e) =>
-                    setReqTriage((prev) =>
-                      e.target.checked ? [...prev, f.key] : prev.filter((x) => x !== f.key)
-                    )
-                  }
-                />
-                {f.label}
-              </label>
-            ))}
-            <button
-              type="button"
-              onClick={saveTriage}
-              className="gradient-primary rounded-full px-5 py-2 text-xs font-semibold text-white"
-            >
-              Guardar Reglas de Triage
-            </button>
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Matriz de Prioridad y SLA (Impacto × Urgencia)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Cuando el ingeniero actualiza el Impacto y la Urgencia del ticket, el sistema calcula automáticamente la prioridad y los minutos de SLA.
+                </p>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={applyRecommendedMatrix}
+                  className="rounded-full border border-slate-200 px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cargar Matriz Recomendada
+                </button>
+                {matrix.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={saveMatrix}
+                    className="gradient-primary rounded-full px-4 py-1.5 text-xs font-semibold text-white"
+                  >
+                    Guardar Matriz
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {matrix.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-xs text-slate-500">
+                Aún no hay celdas configuradas para este catálogo. Haz clic en{" "}
+                <span className="font-semibold text-slate-700">Cargar Matriz Recomendada</span>{" "}
+                para inicializar las 9 combinaciones (Impacto Alto/Medio/Bajo × Urgencia Crítica/Moderada/Nula).
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="py-2 pr-3 font-medium">Impacto</th>
+                      <th className="py-2 pr-3 font-medium">Urgencia</th>
+                      <th className="py-2 pr-3 font-medium">Prioridad resultante</th>
+                      <th className="py-2 font-medium">SLA Resolución (min)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {matrix.map((row) => (
+                      <tr key={`${row.impact}-${row.urgency}`}>
+                        <td className="py-2 pr-3 font-medium capitalize text-slate-800">
+                          {row.impact}
+                        </td>
+                        <td className="py-2 pr-3 capitalize text-slate-700">{row.urgency}</td>
+                        <td className="py-2 pr-3">
+                          <select
+                            value={row.priority_code}
+                            onChange={(e) =>
+                              updateMatrixField(
+                                row.impact,
+                                row.urgency,
+                                "priority_code",
+                                e.target.value
+                              )
+                            }
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                          >
+                            <option value="critica">Crítica</option>
+                            <option value="alta">Alta</option>
+                            <option value="media">Media</option>
+                            <option value="baja">Baja</option>
+                          </select>
+                        </td>
+                        <td className="py-2">
+                          <input
+                            type="number"
+                            min={15}
+                            value={row.sla_resolution_minutes}
+                            onChange={(e) =>
+                              updateMatrixField(
+                                row.impact,
+                                row.urgency,
+                                "sla_resolution_minutes",
+                                Number(e.target.value)
+                              )
+                            }
+                            className="w-28 rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

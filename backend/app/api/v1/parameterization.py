@@ -71,6 +71,8 @@ class CategoryCreate(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     parent_id: uuid.UUID | None = None
     description: str | None = None
+    default_ticket_type: Literal["incidente", "solicitud"] = "incidente"
+    default_priority_code: str = "media"
     sort_order: int = 0
 
 
@@ -305,9 +307,103 @@ def list_categories(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> lis
             "name": r.name,
             "parent_id": str(r.parent_id) if r.parent_id else None,
             "description": r.description,
+            "default_ticket_type": r.default_ticket_type,
+            "default_priority_code": r.default_priority_code,
         }
         for r in rows
     ]
+
+
+class PriorityMatrixCell(BaseModel):
+    impact: Literal["alto", "medio", "bajo"]
+    urgency: Literal["critica", "moderada", "nula"]
+    priority_code: str = "media"
+    sla_response_minutes: int = Field(ge=1)
+    sla_resolution_minutes: int = Field(ge=1)
+
+
+DEFAULT_PRIORITY_MATRIX: list[dict[str, Any]] = [
+    {"impact": "alto", "urgency": "critica", "priority_code": "critica", "sla_response_minutes": 15, "sla_resolution_minutes": 120},
+    {"impact": "alto", "urgency": "moderada", "priority_code": "alta", "sla_response_minutes": 30, "sla_resolution_minutes": 240},
+    {"impact": "alto", "urgency": "nula", "priority_code": "media", "sla_response_minutes": 60, "sla_resolution_minutes": 480},
+    {"impact": "medio", "urgency": "critica", "priority_code": "alta", "sla_response_minutes": 30, "sla_resolution_minutes": 240},
+    {"impact": "medio", "urgency": "moderada", "priority_code": "media", "sla_response_minutes": 60, "sla_resolution_minutes": 480},
+    {"impact": "medio", "urgency": "nula", "priority_code": "baja", "sla_response_minutes": 120, "sla_resolution_minutes": 960},
+    {"impact": "bajo", "urgency": "critica", "priority_code": "media", "sla_response_minutes": 60, "sla_resolution_minutes": 480},
+    {"impact": "bajo", "urgency": "moderada", "priority_code": "baja", "sla_response_minutes": 120, "sla_resolution_minutes": 960},
+    {"impact": "bajo", "urgency": "nula", "priority_code": "baja", "sla_response_minutes": 180, "sla_resolution_minutes": 1440},
+]
+
+
+@router.get("/catalogs/{catalog_id}/priority-matrix")
+def get_priority_matrix(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    from app.db.models import PriorityMatrix
+
+    rows = list(db.scalars(select(PriorityMatrix).where(PriorityMatrix.catalog_id == catalog_id)))
+    return [
+        {
+            "id": str(r.id),
+            "impact": r.impact,
+            "urgency": r.urgency,
+            "priority_code": r.priority_code,
+            "sla_response_minutes": r.sla_response_minutes,
+            "sla_resolution_minutes": r.sla_resolution_minutes,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/catalogs/{catalog_id}/priority-matrix/apply-recommended")
+def apply_recommended_priority_matrix(
+    catalog_id: uuid.UUID, db: Session = Depends(get_db)
+) -> list[dict[str, Any]]:
+    from sqlalchemy import delete
+    from app.db.models import PriorityMatrix
+
+    db.execute(delete(PriorityMatrix).where(PriorityMatrix.catalog_id == catalog_id))
+    created = []
+    for cell in DEFAULT_PRIORITY_MATRIX:
+        row = PriorityMatrix(catalog_id=catalog_id, **cell)
+        db.add(row)
+        created.append(row)
+    db.commit()
+    return [
+        {
+            "id": str(r.id),
+            "impact": r.impact,
+            "urgency": r.urgency,
+            "priority_code": r.priority_code,
+            "sla_response_minutes": r.sla_response_minutes,
+            "sla_resolution_minutes": r.sla_resolution_minutes,
+        }
+        for r in created
+    ]
+
+
+@router.put("/catalogs/{catalog_id}/priority-matrix")
+def upsert_priority_matrix(
+    catalog_id: uuid.UUID,
+    cells: list[PriorityMatrixCell],
+    db: Session = Depends(get_db),
+) -> list[dict[str, Any]]:
+    from app.db.models import PriorityMatrix
+
+    for cell in cells:
+        existing = db.scalar(
+            select(PriorityMatrix).where(
+                PriorityMatrix.catalog_id == catalog_id,
+                PriorityMatrix.impact == cell.impact,
+                PriorityMatrix.urgency == cell.urgency,
+            )
+        )
+        if existing is None:
+            db.add(PriorityMatrix(catalog_id=catalog_id, **cell.model_dump()))
+        else:
+            existing.priority_code = cell.priority_code
+            existing.sla_response_minutes = cell.sla_response_minutes
+            existing.sla_resolution_minutes = cell.sla_resolution_minutes
+    db.commit()
+    return get_priority_matrix(catalog_id, db)
 
 
 @router.post("/catalogs/{catalog_id}/categories", status_code=status.HTTP_201_CREATED)

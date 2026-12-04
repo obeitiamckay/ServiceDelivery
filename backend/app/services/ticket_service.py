@@ -234,16 +234,39 @@ class TicketService:
         actor: User,
         category_id: uuid.UUID | None = None,
         priority_code: str | None = None,
+        impact: str | None = None,
+        urgency: str | None = None,
         assignee_id: uuid.UUID | None = None,
         custom_fields: dict[str, Any] | None = None,
     ) -> Ticket:
+        from app.db.models import PriorityMatrix
+
         prev = {
             "category_id": str(ticket.category_id) if ticket.category_id else None,
             "priority_code": ticket.priority_code,
+            "impact": ticket.impact,
+            "urgency": ticket.urgency,
             "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
         }
         if category_id is not None:
             ticket.category_id = category_id
+        if impact is not None:
+            ticket.impact = impact
+        if urgency is not None:
+            ticket.urgency = urgency
+
+        if impact is not None or urgency is not None:
+            cell = self.db.scalar(
+                select(PriorityMatrix).where(
+                    PriorityMatrix.catalog_id == ticket.catalog_id,
+                    PriorityMatrix.impact == ticket.impact,
+                    PriorityMatrix.urgency == ticket.urgency,
+                )
+            )
+            if cell is not None:
+                ticket.priority_code = cell.priority_code
+                ticket.sla_target_minutes = cell.sla_resolution_minutes
+
         if priority_code is not None:
             ticket.priority_code = priority_code
             prio = self.db.scalar(
@@ -252,7 +275,7 @@ class TicketService:
                     TicketPriority.code == priority_code,
                 )
             )
-            if prio:
+            if prio and impact is None and urgency is None:
                 ticket.sla_target_minutes = prio.resolution_target_minutes
         if assignee_id is not None:
             ticket.assignee_id = assignee_id
@@ -271,6 +294,9 @@ class TicketService:
                 new_state={
                     "category_id": str(ticket.category_id) if ticket.category_id else None,
                     "priority_code": ticket.priority_code,
+                    "impact": ticket.impact,
+                    "urgency": ticket.urgency,
+                    "sla_target_minutes": ticket.sla_target_minutes,
                     "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
                 },
             )
