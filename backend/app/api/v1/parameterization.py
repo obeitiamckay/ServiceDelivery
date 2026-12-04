@@ -489,6 +489,41 @@ def update_category(
     }
 
 
+@router.delete("/catalogs/{catalog_id}/categories/{category_id}")
+def delete_category(
+    catalog_id: uuid.UUID,
+    category_id: uuid.UUID,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    from sqlalchemy import update
+    from app.db.models import ServiceCatalogItem, Ticket
+
+    cat = db.scalar(
+        select(TicketCategory).where(
+            TicketCategory.catalog_id == catalog_id,
+            TicketCategory.id == category_id,
+        )
+    )
+    if cat is None:
+        raise HTTPException(status_code=404, detail="Categoría no encontrada")
+
+    sub_ids = list(
+        db.scalars(select(TicketCategory.id).where(TicketCategory.parent_id == category_id))
+    )
+    all_ids = [category_id, *sub_ids]
+    db.execute(
+        update(Ticket).where(Ticket.category_id.in_(all_ids)).values(category_id=None)
+    )
+    db.execute(
+        update(ServiceCatalogItem)
+        .where(ServiceCatalogItem.category_id.in_(all_ids))
+        .values(category_id=None)
+    )
+    db.delete(cat)
+    db.commit()
+    return {"deleted": True, "id": str(category_id)}
+
+
 @router.get("/catalogs/{catalog_id}/fields")
 def list_dynamic_fields(
     catalog_id: uuid.UUID, db: Session = Depends(get_db)

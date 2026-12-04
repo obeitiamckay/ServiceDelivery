@@ -242,3 +242,18 @@ def test_v040_subcategory_script_template_and_per_subcategory_matrix(db):
         json={"category_id": sub["id"], "impact": "alto", "urgency": "critica"},
     ).json()
     assert triaged["sla_flag"]["target_minutes"] == 45
+
+    # 5. Delete subcategory and parent category cleanly
+    del_sub = client.delete(
+        f"/api/v1/catalogs/{cat_id}/categories/{sub['id']}",
+        headers=headers,
+    )
+    assert del_sub.status_code == 200
+    assert del_sub.json()["deleted"] is True
+
+    del_parent = client.delete(
+        f"/api/v1/catalogs/{cat_id}/categories/{parent['id']}",
+        headers=headers,
+    )
+    assert del_parent.status_code == 200
+    assert client.get(f"/api/v1/catalogs/{cat_id}/categories").json() == []
