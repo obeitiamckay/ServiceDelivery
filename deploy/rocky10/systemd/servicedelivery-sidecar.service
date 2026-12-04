@@ -1,5 +1,5 @@
 [Unit]
-Description=ServiceDelivery Sidecar Monitoring & Maintenance Console (Port 5000)
+Description=ServiceDelivery Sidecar Monitoring & Maintenance Console (Port 5000 HTTPS)
 After=network.target
 
 [Service]
@@ -9,7 +9,7 @@ Group=servicedelivery-sidecar
 SupplementaryGroups=servicedelivery
 WorkingDirectory=/opt/servicedelivery-sidecar
 EnvironmentFile=/etc/servicedelivery/sidecar.env
-ExecStart=/opt/servicedelivery-sidecar/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 5000 --workers 1
+ExecStart=/opt/servicedelivery-sidecar/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 5000 --workers 1 --ssl-keyfile=/etc/servicedelivery/ssl/servicedelivery.key --ssl-certfile=/etc/servicedelivery/ssl/servicedelivery.crt
 Restart=always
 RestartSec=3
 
