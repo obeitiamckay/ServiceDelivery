@@ -5,17 +5,20 @@ import {
   Inbox,
   Layers,
   LayoutGrid,
+  LogOut,
   Settings,
   Shield,
   Wand2,
 } from "lucide-react";
 import { es } from "./i18n/es";
+import { AuthGate } from "./components/AuthGate";
 import { SetupWizard } from "./components/SetupWizard";
 import { TicketBoard } from "./components/TicketBoard";
 import { ServiceCatalogPortal } from "./components/ServiceCatalogPortal";
 import { RoleManager } from "./components/RoleManager";
 import { AnalyticsDashboard } from "./components/AnalyticsDashboard";
 import { AlertPopups } from "./components/AlertPopups";
+import { SettingsConsole } from "./components/SettingsConsole";
 
 interface HealthInfo {
   status: string;
@@ -41,9 +44,23 @@ interface CatalogSummary {
   department_code: string;
 }
 
-type ActiveView = "dashboard" | "tickets" | "catalog" | "wizard" | "roles" | "analytics";
+type ActiveView =
+  | "dashboard"
+  | "tickets"
+  | "catalog"
+  | "wizard"
+  | "roles"
+  | "analytics"
+  | "settings";
 
 export function App() {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem("sd_token"));
+  const [currentUser, setCurrentUser] = useState<{ upn: string; display_name: string } | null>(
+    () => {
+      const raw = localStorage.getItem("sd_user");
+      return raw ? JSON.parse(raw) : null;
+    }
+  );
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [catalogs, setCatalogs] = useState<CatalogSummary[]>([]);
@@ -68,16 +85,35 @@ export function App() {
   };
 
   useEffect(() => {
+    if (!token) return;
     fetch("/api/v1/health")
       .then((r) => (r.ok ? r.json() : null))
       .then(setHealth)
       .catch(() => null);
     refreshData();
-  }, []);
+  }, [token]);
+
+  if (!token) {
+    return (
+      <AuthGate
+        onAuthenticated={(tok, user) => {
+          setToken(tok);
+          setCurrentUser(user);
+        }}
+      />
+    );
+  }
+
+  const logout = () => {
+    localStorage.removeItem("sd_token");
+    localStorage.removeItem("sd_user");
+    setToken(null);
+    setCurrentUser(null);
+  };
 
   return (
     <div className="flex min-h-screen bg-white text-slate-900">
-      <AlertPopups />
+      <AlertPopups token={token} />
 
       {/* Sidebar */}
       <aside className="flex w-64 flex-col border-r border-slate-200/80 bg-[#FAFAFC] px-4 py-5">
@@ -142,14 +178,28 @@ export function App() {
           })}
         </nav>
 
-        <button
-          type="button"
-          onClick={() => setActiveView("wizard")}
-          className="mt-4 flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium text-slate-600 hover:bg-white hover:text-slate-900"
-        >
-          <Settings className="h-4 w-4 text-slate-400" />
-          {es.nav.settings}
-        </button>
+        <div className="mt-4 space-y-1 border-t border-slate-200/70 pt-3">
+          <button
+            type="button"
+            onClick={() => setActiveView("settings")}
+            className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
+              activeView === "settings"
+                ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80"
+                : "text-slate-600 hover:bg-white hover:text-slate-900"
+            }`}
+          >
+            <Settings className="h-4 w-4 text-violet-600" />
+            {es.nav.settings}
+          </button>
+          <button
+            type="button"
+            onClick={logout}
+            className="flex w-full cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs text-slate-500 hover:bg-white hover:text-red-600"
+          >
+            <span className="truncate">{currentUser?.upn ?? "Sesión activa"}</span>
+            <LogOut className="h-3.5 w-3.5 shrink-0" />
+          </button>
+        </div>
       </aside>
 
       {/* Main Content */}
@@ -172,25 +222,30 @@ export function App() {
 
         {activeView === "wizard" && (
           <SetupWizard
+            token={token}
             onActivated={() => {
               refreshData();
-              setActiveView("dashboard");
+              setActiveView("catalog");
             }}
           />
         )}
 
-        {activeView === "roles" && <RoleManager />}
+        {activeView === "roles" && <RoleManager token={token} />}
+
+        {activeView === "settings" && (
+          <SettingsConsole catalogId={selectedCatalogId} token={token} />
+        )}
 
         {activeView === "tickets" && selectedCatalogId && (
-          <TicketBoard catalogId={selectedCatalogId} />
+          <TicketBoard catalogId={selectedCatalogId} token={token} />
         )}
 
         {activeView === "catalog" && selectedCatalogId && (
-          <ServiceCatalogPortal catalogId={selectedCatalogId} />
+          <ServiceCatalogPortal catalogId={selectedCatalogId} token={token} />
         )}
 
         {activeView === "analytics" && selectedCatalogId && (
-          <AnalyticsDashboard catalogId={selectedCatalogId} />
+          <AnalyticsDashboard catalogId={selectedCatalogId} token={token} />
         )}
 
         {activeView === "dashboard" && (
@@ -201,7 +256,7 @@ export function App() {
                 <CheckCircle2 className="h-4 w-4 text-emerald-500" />
               </div>
               <p className="text-lg font-semibold text-slate-900">
-                {health ? "PostgreSQL 17 Activo" : "Conectando..."}
+                {health ? "PostgreSQL Activo" : "Conectando..."}
               </p>
               <p className="mt-1 truncate text-xs text-slate-500">
                 {health?.database_version ?? "Verificando conexión con backend"}

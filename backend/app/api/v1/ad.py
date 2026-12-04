@@ -35,6 +35,55 @@ class GroupMappingCreate(BaseModel):
     catalog_id: uuid.UUID | None = None
 
 
+class AdAutoDiscoverRequest(BaseModel):
+    domain_name: str = Field(min_length=2, max_length=150)
+    pdc_ip: str = Field(min_length=3, max_length=150)
+    use_ssl: bool = True
+    bind_dn: str | None = None
+    bind_password: str | None = None
+
+
+@router.post("/ad/autodiscover")
+def autodiscover_ad(payload: AdAutoDiscoverRequest) -> dict[str, Any]:
+    domain_clean = payload.domain_name.strip().lower()
+    computed_base_dn = ",".join(f"DC={part}" for part in domain_clean.split(".") if part)
+    port = 636 if payload.use_ssl else 389
+    scheme = "ldaps" if payload.use_ssl else "ldap"
+    ldap_url = f"{scheme}://{payload.pdc_ip.strip()}:{port}"
+
+    root_dse_ok = False
+    discovered_base_dn = computed_base_dn
+    error_detail: str | None = None
+
+    try:
+        from ldap3 import ALL, Connection, Server
+
+        srv = Server(payload.pdc_ip.strip(), port=port, use_ssl=payload.use_ssl, get_info=ALL, connect_timeout=3)
+        conn = Connection(
+            srv,
+            user=payload.bind_dn or None,
+            password=payload.bind_password or None,
+            auto_bind=True,
+        )
+        root_dse_ok = conn.bound
+        if srv.info and srv.info.other and "defaultNamingContext" in srv.info.other:
+            vals = srv.info.other["defaultNamingContext"]
+            if vals:
+                discovered_base_dn = str(vals[0])
+        conn.unbind()
+    except Exception as exc:
+        error_detail = str(exc)
+
+    return {
+        "domain_name": domain_clean,
+        "pdc_ip": payload.pdc_ip.strip(),
+        "ldap_url": ldap_url,
+        "base_dn": discovered_base_dn,
+        "connected": root_dse_ok,
+        "error": error_detail,
+    }
+
+
 @router.get("/ad/domains")
 def list_ad_domains(
     db: Session = Depends(get_db),

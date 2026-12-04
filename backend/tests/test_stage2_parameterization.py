@@ -122,7 +122,7 @@ def test_ad_attribute_mapping_and_foolproof_wizard_activation(db):
     # Foolproof: cannot activate empty catalog
     early_activate = client.post(f"/api/v1/catalogs/{cat_id}/wizard/activate")
     assert early_activate.status_code == 422
-    assert len(early_activate.json()["detail"]["missing_items"]) == 4
+    assert len(early_activate.json()["detail"]["missing_items"]) == 5
 
     # AD attribute field without ad_attribute_name is rejected
     bad_field = client.post(
@@ -165,6 +165,7 @@ def test_ad_attribute_mapping_and_foolproof_wizard_activation(db):
     )
     client.post(f"/api/v1/catalogs/{cat_id}/statuses/apply-recommended")
     client.post(f"/api/v1/catalogs/{cat_id}/priorities/apply-recommended")
+    client.post(f"/api/v1/catalogs/{cat_id}/categories", json={"name": "General"})
     client.put(
         f"/api/v1/catalogs/{cat_id}/wizard",
         json={

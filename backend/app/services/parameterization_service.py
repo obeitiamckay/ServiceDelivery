@@ -314,6 +314,7 @@ class ParameterizationService:
         )
         has_statuses = len(statuses) >= 2
         has_priorities = len(priorities) >= 1
+        has_categories = len(categories) >= 1
         ldap_ok = wp.ldap_mode in ("tested", "deferred_local")
 
         missing: list[str] = []
@@ -323,6 +324,8 @@ class ParameterizationService:
             missing.append("Configurar los estados del ciclo de vida del ticket (Paso 4)")
         if not has_priorities:
             missing.append("Configurar al menos una prioridad con tiempos objetivo (Paso 4)")
+        if not has_categories:
+            missing.append("Crear al menos una categoría del catálogo de servicio (Paso 4)")
         if not ldap_ok:
             missing.append(
                 "Probar conexión Active Directory/LDAP o seleccionar modo local de pruebas (Paso 5)"
@@ -339,6 +342,7 @@ class ParameterizationService:
                 "schedule_configured": has_enabled_day,
                 "statuses_configured": has_statuses,
                 "priorities_configured": has_priorities,
+                "categories_configured": has_categories,
                 "categories_count": len(categories),
                 "ldap_ready": ldap_ok,
             },

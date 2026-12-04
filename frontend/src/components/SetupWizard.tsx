@@ -9,9 +9,11 @@ import {
   Network,
   ShieldCheck,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 
 interface SetupWizardProps {
+  token: string;
   onActivated: () => void;
 }
 
@@ -26,6 +28,7 @@ interface WizardChecklist {
     schedule_configured: boolean;
     statuses_configured: boolean;
     priorities_configured: boolean;
+    categories_configured: boolean;
     categories_count: number;
     ldap_ready: boolean;
   };
@@ -37,7 +40,7 @@ const STEPS = [
   { num: 1, title: "Empresa e Idioma" },
   { num: 2, title: "Catálogo" },
   { num: 3, title: "Horarios y Feriados" },
-  { num: 4, title: "Estados y Campos AD" },
+  { num: 4, title: "Estados y Categorías" },
   { num: 5, title: "Active Directory" },
   { num: 6, title: "Activación" },
 ];
@@ -52,7 +55,18 @@ const DAYS = [
   { key: "sun", label: "Domingo" },
 ];
 
-export function SetupWizard({ onActivated }: SetupWizardProps) {
+const TIMEZONES = [
+  "America/Panama",
+  "America/Mexico_City",
+  "America/Bogota",
+  "America/Lima",
+  "America/Costa_Rica",
+  "America/Santiago",
+  "America/Argentina/Buenos_Aires",
+  "UTC",
+];
+
+export function SetupWizard({ token, onActivated }: SetupWizardProps) {
   const [step, setStep] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -68,7 +82,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
   const [departmentCode, setDepartmentCode] = useState("");
 
   // Paso 3
-  const [timezone, setTimezone] = useState("America/Mexico_City");
+  const [timezone, setTimezone] = useState("America/Panama");
   const [weeklyHours, setWeeklyHours] = useState<
     Record<string, { enabled: boolean; start: string; end: string }>
   >({
@@ -86,18 +100,28 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
 
   // Paso 4
   const [statusesLoaded, setStatusesLoaded] = useState(false);
-  const [adFieldsLoaded, setAdFieldsLoaded] = useState(false);
-  const [customAdKey, setCustomAdKey] = useState("");
+  const [categories, setCategories] = useState<Array<{ id: string; name: string }>>([]);
+  const [newCategoryName, setNewCategoryName] = useState("");
   const [customAdLabel, setCustomAdLabel] = useState("");
-  const [customAdAttr, setCustomAdAttr] = useState("");
+  const [customAdAttr, setCustomAdAttr] = useState("employeeID");
+  const [extraAdFields, setExtraAdFields] = useState<Array<{ label: string; attr: string }>>([]);
 
-  // Paso 5
-  const [ldapHost, setLdapHost] = useState("");
-  const [ldapBaseDn, setLdapBaseDn] = useState("");
+  // Paso 5 (Auto-discover AD)
+  const [adDomainName, setAdDomainName] = useState("");
+  const [adPdcIp, setAdPdcIp] = useState("");
+  const [adBindUser, setAdBindUser] = useState("");
+  const [adBindPass, setAdBindPass] = useState("");
+  const [adDiscoverMsg, setAdDiscoverMsg] = useState<string | null>(null);
   const [ldapMode, setLdapMode] = useState<"pending" | "tested" | "deferred_local">("pending");
+  const [discoveredBaseDn, setDiscoveredBaseDn] = useState("");
 
   // Paso 6
   const [checklist, setChecklist] = useState<WizardChecklist | null>(null);
+
+  const authHdr = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+  };
 
   useEffect(() => {
     if (step === 6 && catalogId) {
@@ -119,7 +143,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
         }
         const res = await fetch("/api/v1/system/settings", {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: authHdr,
           body: JSON.stringify({
             organization_name: orgName.trim(),
             language_mode: languageMode,
@@ -142,7 +166,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
               .replace(/^-|-$/g, "");
           const res = await fetch("/api/v1/catalogs", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: authHdr,
             body: JSON.stringify({
               name: catalogName.trim(),
               slug,
@@ -165,7 +189,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
         }
         const res = await fetch(`/api/v1/catalogs/${catalogId}/schedule`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: authHdr,
           body: JSON.stringify({ timezone, weekly_hours: weeklyHours, holidays }),
         });
         if (!res.ok) {
@@ -178,20 +202,28 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
           setError("Carga la plantilla de estados y prioridades antes de continuar.");
           return;
         }
+        if (categories.length === 0) {
+          setError("Agrega al menos una categoría para el catálogo de servicio.");
+          return;
+        }
         setStep(5);
       } else if (step === 5 && catalogId) {
         if (ldapMode === "pending") {
-          setError("Selecciona 'Modo local de pruebas' o configura Active Directory.");
+          setError("Ejecuta 'Auto-Descubrir y Probar' o selecciona 'Modo Local / Pruebas'.");
           return;
         }
         await fetch(`/api/v1/catalogs/${catalogId}/wizard`, {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: authHdr,
           body: JSON.stringify({
             current_step: 6,
             completed_steps: [1, 2, 3, 4, 5],
             ldap_mode: ldapMode,
-            ldap_config: { host: ldapHost, base_dn: ldapBaseDn },
+            ldap_config: {
+              domain_name: adDomainName,
+              pdc_ip: adPdcIp,
+              base_dn: discoveredBaseDn,
+            },
           }),
         });
         setStep(6);
@@ -210,40 +242,105 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
     try {
       await fetch(`/api/v1/catalogs/${catalogId}/statuses/apply-recommended`, {
         method: "POST",
+        headers: authHdr,
       });
       await fetch(`/api/v1/catalogs/${catalogId}/priorities/apply-recommended`, {
         method: "POST",
+        headers: authHdr,
       });
       await fetch(`/api/v1/catalogs/${catalogId}/fields/apply-recommended-ad`, {
         method: "POST",
+        headers: authHdr,
       });
       setStatusesLoaded(true);
-      setAdFieldsLoaded(true);
     } finally {
       setSaving(false);
     }
   };
 
+  const addCategory = async () => {
+    if (!catalogId || !newCategoryName.trim()) return;
+    const res = await fetch(`/api/v1/catalogs/${catalogId}/categories`, {
+      method: "POST",
+      headers: authHdr,
+      body: JSON.stringify({ name: newCategoryName.trim() }),
+    });
+    if (res.ok) {
+      const created = await res.json();
+      setCategories((prev) => [...prev, created]);
+      setNewCategoryName("");
+    }
+  };
+
   const addCustomAdField = async () => {
-    if (!catalogId || !customAdKey || !customAdLabel || !customAdAttr) return;
+    if (!catalogId || !customAdLabel.trim() || !customAdAttr.trim()) return;
     setError(null);
+    const autoKey = customAdLabel
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_|_$/g, "");
     const res = await fetch(`/api/v1/catalogs/${catalogId}/fields`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHdr,
       body: JSON.stringify({
-        field_key: customAdKey,
-        label: customAdLabel,
+        field_key: `ad_${autoKey || "extra"}`,
+        label: customAdLabel.trim(),
         field_type: "ad_attribute",
-        ad_attribute_name: customAdAttr,
+        ad_attribute_name: customAdAttr.trim(),
       }),
     });
     if (!res.ok) {
-      setError("No se pudo agregar el campo AD (usa minúsculas y guiones bajos en la clave).");
+      setError("No se pudo agregar el campo AD.");
       return;
     }
-    setCustomAdKey("");
+    setExtraAdFields((prev) => [...prev, { label: customAdLabel.trim(), attr: customAdAttr }]);
     setCustomAdLabel("");
-    setCustomAdAttr("");
+  };
+
+  const autoDiscoverAd = async () => {
+    if (!adDomainName.trim() || !adPdcIp.trim()) {
+      setError("Ingresa el nombre completo del dominio y la IP del Primary Domain Controller.");
+      return;
+    }
+    setError(null);
+    setSaving(true);
+    try {
+      const res = await fetch("/api/v1/ad/autodiscover", {
+        method: "POST",
+        headers: authHdr,
+        body: JSON.stringify({
+          domain_name: adDomainName.trim(),
+          pdc_ip: adPdcIp.trim(),
+          use_ssl: true,
+          bind_dn: adBindUser.trim() || null,
+          bind_password: adBindPass || null,
+        }),
+      });
+      const d = await res.json();
+      setDiscoveredBaseDn(d.base_dn);
+      if (d.connected) {
+        await fetch("/api/v1/ad/domains", {
+          method: "POST",
+          headers: authHdr,
+          body: JSON.stringify({
+            domain_name: d.domain_name,
+            ldap_url: d.ldap_url,
+            use_ssl: true,
+            base_dn: d.base_dn,
+            bind_dn: adBindUser.trim() || `CN=svc_ldap,${d.base_dn}`,
+            bind_password: adBindPass || "changeme",
+          }),
+        });
+        setLdapMode("tested");
+        setAdDiscoverMsg(`✓ Conectado a ${d.pdc_ip} · Base DN detectado: ${d.base_dn}`);
+      } else {
+        setAdDiscoverMsg(
+          `Base DN calculado (${d.base_dn}), pero el PDC no respondió por LDAPS: ${d.error || "revisa firewall/certificado"}.`
+        );
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleActivate = async () => {
@@ -253,6 +350,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
     try {
       const res = await fetch(`/api/v1/catalogs/${catalogId}/wizard/activate`, {
         method: "POST",
+        headers: authHdr,
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
@@ -307,7 +405,6 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
         </div>
       )}
 
-      {/* Step Content */}
       {step === 1 && (
         <div className="space-y-5">
           <div>
@@ -318,8 +415,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
               type="text"
               value={orgName}
               onChange={(e) => setOrgName(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm focus:border-violet-500 focus:outline-none"
-              placeholder="Ej. Corporativo Acme"
+              className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
             />
           </div>
           <div>
@@ -333,7 +429,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
                 className={`rounded-2xl border p-4 text-left transition ${
                   languageMode === "es_only"
                     ? "border-violet-600 bg-violet-50/40"
-                    : "border-slate-200 hover:border-slate-300"
+                    : "border-slate-200"
                 }`}
               >
                 <p className="font-semibold text-slate-900">Solo Español (Recomendado)</p>
@@ -347,7 +443,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
                 className={`rounded-2xl border p-4 text-left transition ${
                   languageMode === "bilingual"
                     ? "border-violet-600 bg-violet-50/40"
-                    : "border-slate-200 hover:border-slate-300"
+                    : "border-slate-200"
                 }`}
               >
                 <p className="font-semibold text-slate-900">Bilingüe (Español / Inglés)</p>
@@ -367,62 +463,52 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
             <span>Crea el catálogo departamental desde cero (máximo 5 catálogos).</span>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700">
-                Nombre del Catálogo / Área
-              </label>
-              <input
-                type="text"
-                value={catalogName}
-                onChange={(e) => setCatalogName(e.target.value)}
-                disabled={Boolean(catalogId)}
-                className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
-                placeholder="Ej. Mesa de Ayuda TI"
-              />
-            </div>
-            <div>
-              <label className="mb-1.5 block text-sm font-medium text-slate-700">
-                Código de Departamento
-              </label>
-              <input
-                type="text"
-                value={departmentCode}
-                onChange={(e) => setDepartmentCode(e.target.value)}
-                disabled={Boolean(catalogId)}
-                className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
-                placeholder="Ej. TI-CORP"
-              />
-            </div>
-          </div>
-          <div>
-            <label className="mb-1.5 block text-sm font-medium text-slate-700">
-              Identificador URL (Slug opcional)
-            </label>
             <input
               type="text"
-              value={catalogSlug}
-              onChange={(e) => setCatalogSlug(e.target.value)}
+              value={catalogName}
+              onChange={(e) => setCatalogName(e.target.value)}
               disabled={Boolean(catalogId)}
-              className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
-              placeholder="ej. mesa-ti"
+              placeholder="Nombre del Catálogo (ej. Tecnología)"
+              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
+            />
+            <input
+              type="text"
+              value={departmentCode}
+              onChange={(e) => setDepartmentCode(e.target.value)}
+              disabled={Boolean(catalogId)}
+              placeholder="Código Depto (ej. IT-OPS)"
+              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
             />
           </div>
+          <input
+            type="text"
+            value={catalogSlug}
+            onChange={(e) => setCatalogSlug(e.target.value)}
+            disabled={Boolean(catalogId)}
+            placeholder="Identificador URL opcional (ej. tecnologia)"
+            className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
+          />
         </div>
       )}
 
       {step === 3 && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-sm text-slate-600">
               <Clock className="h-4 w-4 text-violet-600" />
               <span>Define el horario laboral por día y los feriados del catálogo.</span>
             </div>
-            <input
-              type="text"
+            <select
               value={timezone}
               onChange={(e) => setTimezone(e.target.value)}
-              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
-            />
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+            >
+              {TIMEZONES.map((tz) => (
+                <option key={tz} value={tz}>
+                  {tz}
+                </option>
+              ))}
+            </select>
           </div>
           <div className="space-y-2 rounded-2xl border border-slate-200 p-4">
             {DAYS.map((d) => {
@@ -490,16 +576,35 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
             <button
               type="button"
               onClick={() => {
-                if (!holidayDate || !holidayName) return;
-                setHolidays([...holidays, { date: holidayDate, name: holidayName }]);
+                if (!holidayDate || !holidayName.trim()) return;
+                setHolidays([...holidays, { date: holidayDate, name: holidayName.trim() }]);
                 setHolidayDate("");
                 setHolidayName("");
               }}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium hover:bg-slate-50"
+              className="cursor-pointer rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium hover:bg-slate-50"
             >
               + Agregar Feriado
             </button>
           </div>
+          {holidays.length > 0 && (
+            <div className="flex flex-wrap gap-2 rounded-2xl bg-slate-50 p-3">
+              {holidays.map((h, idx) => (
+                <span
+                  key={`${h.date}-${idx}`}
+                  className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700"
+                >
+                  {h.date} · {h.name}
+                  <button
+                    type="button"
+                    onClick={() => setHolidays(holidays.filter((_, i) => i !== idx))}
+                    className="text-slate-400 hover:text-red-600"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -507,51 +612,81 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
         <div className="space-y-5">
           <div className="rounded-2xl border border-violet-200 bg-violet-50/40 p-5">
             <p className="text-sm font-semibold text-slate-900">
-              Ciclo de Vida Parametrizable (7 Estados + Campos AD)
+              1. Ciclo de Vida (7 Estados) + Campos AD Base
             </p>
             <p className="mt-1 text-xs text-slate-600">
-              Incluye: Nuevo, En Progreso, Espera de Usuario (trigger 3h), Espera de Proveedor
-              (trigger 8h), Resuelto (auto-cierre 48h, bloqueo de cierre técnico), Cerrado y
-              Cancelado (excluido de estadísticas), más mapeo de manager, ubicación, extensión IP y
-              departamento.
+              Carga Nuevo, En Progreso, Espera Usuario (3h), Espera Proveedor (8h), Resuelto (48h
+              cierre usuario), Cerrado y Cancelado, más manager, ubicación, ipPhone y departamento.
             </p>
             <button
               type="button"
               onClick={loadRecommendedStep4}
               className="gradient-primary mt-3 cursor-pointer rounded-full px-5 py-2 text-xs font-semibold text-white"
             >
-              {statusesLoaded && adFieldsLoaded
-                ? "✓ Plantilla y Campos AD Cargados"
+              {statusesLoaded
+                ? "✓ Estados, Prioridades y Campos AD Cargados"
                 : "Cargar Estados, Prioridades y Campos AD en 1 Clic"}
             </button>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 p-4">
-            <p className="mb-2 text-xs font-semibold text-slate-700">
-              Agregar Atributo Extra desde Active Directory (Opcional)
+          <div className="rounded-2xl border border-slate-200 p-4 space-y-3">
+            <p className="text-xs font-semibold text-slate-800">
+              2. Categorías del Catálogo de Servicio (Mínimo 1 obligatoria)
             </p>
-            <div className="grid gap-2 sm:grid-cols-4">
+            <div className="flex gap-2">
               <input
                 type="text"
-                placeholder="clave (ej. sala)"
-                value={customAdKey}
-                onChange={(e) => setCustomAdKey(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                placeholder="Ej. Hardware, Redes, Accesos y Licencias"
+                value={newCategoryName}
+                onChange={(e) => setNewCategoryName(e.target.value)}
+                className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
+              <button
+                type="button"
+                onClick={addCategory}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold hover:bg-slate-50"
+              >
+                + Agregar Categoría
+              </button>
+            </div>
+            {categories.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {categories.map((c) => (
+                  <span
+                    key={c.id}
+                    className="rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700"
+                  >
+                    ✓ {c.name}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 p-4 space-y-2">
+            <p className="text-xs font-semibold text-slate-700">
+              3. Atributo Extra desde Active Directory (Opcional)
+            </p>
+            <div className="grid gap-2 sm:grid-cols-3">
               <input
                 type="text"
-                placeholder="Etiqueta (ej. Sala / Piso)"
+                placeholder="Nombre visible (ej. No. Empleado)"
                 value={customAdLabel}
                 onChange={(e) => setCustomAdLabel(e.target.value)}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
-              <input
-                type="text"
-                placeholder="Atributo LDAP (ej. extensionAttribute1)"
+              <select
                 value={customAdAttr}
                 onChange={(e) => setCustomAdAttr(e.target.value)}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-              />
+                className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+              >
+                <option value="employeeID">employeeID</option>
+                <option value="title">title (Puesto)</option>
+                <option value="company">company (Empresa)</option>
+                <option value="mobile">mobile (Celular)</option>
+                <option value="extensionAttribute1">extensionAttribute1</option>
+                <option value="extensionAttribute2">extensionAttribute2</option>
+              </select>
               <button
                 type="button"
                 onClick={addCustomAdField}
@@ -560,6 +695,11 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
                 + Mapear Atributo AD
               </button>
             </div>
+            {extraAdFields.length > 0 && (
+              <p className="text-[11px] text-emerald-700">
+                Agregados: {extraAdFields.map((x) => `${x.label} (${x.attr})`).join(", ")}
+              </p>
+            )}
           </div>
         </div>
       )}
@@ -568,29 +708,55 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
         <div className="space-y-4">
           <div className="flex items-center gap-2 text-sm text-slate-600">
             <Network className="h-4 w-4 text-violet-600" />
-            <span>Conexión a Active Directory vía LDAP (Etapa 3 ejecutará sincronización).</span>
+            <span>Auto-Discover de Active Directory (Dominio + IP del Primary Domain Controller).</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <input
               type="text"
-              placeholder="Host LDAP (ej. ldaps://ad.empresa.local:636)"
-              value={ldapHost}
-              onChange={(e) => setLdapHost(e.target.value)}
+              placeholder="Nombre completo del dominio (ej. empresa.local)"
+              value={adDomainName}
+              onChange={(e) => setAdDomainName(e.target.value)}
               className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
             />
             <input
               type="text"
-              placeholder="Base DN (ej. DC=empresa,DC=local)"
-              value={ldapBaseDn}
-              onChange={(e) => setLdapBaseDn(e.target.value)}
+              placeholder="IP del Primary Domain Controller (ej. 10.10.100.10)"
+              value={adPdcIp}
+              onChange={(e) => setAdPdcIp(e.target.value)}
+              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
+            />
+            <input
+              type="text"
+              placeholder="Usuario lectura AD (ej. svc_ldap@empresa.local)"
+              value={adBindUser}
+              onChange={(e) => setAdBindUser(e.target.value)}
+              className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
+            />
+            <input
+              type="password"
+              placeholder="Contraseña usuario lectura AD"
+              value={adBindPass}
+              onChange={(e) => setAdBindPass(e.target.value)}
               className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
             />
           </div>
-          <div className="flex gap-3">
+          {adDiscoverMsg && (
+            <p className="rounded-xl bg-slate-50 px-4 py-2.5 text-xs text-slate-700">
+              {adDiscoverMsg}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={autoDiscoverAd}
+              className="gradient-primary cursor-pointer rounded-full px-5 py-2.5 text-xs font-semibold text-white"
+            >
+              Auto-Descubrir y Probar Conexión
+            </button>
             <button
               type="button"
               onClick={() => setLdapMode("deferred_local")}
-              className={`rounded-2xl border px-4 py-2.5 text-xs font-medium ${
+              className={`cursor-pointer rounded-full border px-4 py-2.5 text-xs font-medium ${
                 ldapMode === "deferred_local"
                   ? "border-violet-600 bg-violet-50 text-violet-800"
                   : "border-slate-200 text-slate-700"
@@ -614,6 +780,7 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
               { label: "Horario semanal configurado", ok: checklist.checks.schedule_configured },
               { label: "Estados de ciclo de vida", ok: checklist.checks.statuses_configured },
               { label: "Prioridades y SLAs base", ok: checklist.checks.priorities_configured },
+              { label: "Categorías configuradas", ok: checklist.checks.categories_configured },
               { label: "Active Directory / Modo local", ok: checklist.checks.ldap_ready },
             ].map((c) => (
               <div
@@ -630,7 +797,6 @@ export function SetupWizard({ onActivated }: SetupWizardProps) {
         </div>
       )}
 
-      {/* Footer Navigation */}
       <div className="mt-8 flex items-center justify-between border-t border-slate-100 pt-5">
         <button
           type="button"

@@ -52,6 +52,12 @@ class RoleAssignRequest(BaseModel):
     catalog_id: uuid.UUID | None = None
 
 
+@router.get("/auth/status")
+def auth_status(db: Session = Depends(get_db)) -> dict[str, bool]:
+    existing_count = db.scalar(select(func.count()).select_from(User)) or 0
+    return {"has_users": existing_count > 0}
+
+
 @router.post("/auth/bootstrap-admin", status_code=status.HTTP_201_CREATED)
 def bootstrap_admin(
     payload: BootstrapAdminRequest, db: Session = Depends(get_db)
