@@ -176,6 +176,23 @@ def list_available_permissions() -> list[dict[str, str]]:
     return ALL_PERMISSIONS
 
 
+@router.get("/rbac/users")
+def list_users(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    users = list(db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.display_name.asc())))
+    return [
+        {
+            "id": str(u.id),
+            "upn": u.upn,
+            "display_name": u.display_name,
+            "email": u.email,
+        }
+        for u in users
+    ]
+
+
 @router.get("/rbac/roles")
 def list_roles(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
     rbac = RbacService(db)

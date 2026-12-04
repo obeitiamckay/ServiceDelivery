@@ -211,13 +211,15 @@ export function App() {
             </h1>
             <p className="text-sm text-slate-500">{es.subtitle}</p>
           </div>
-          <button
-            type="button"
-            onClick={() => setActiveView(activeView === "wizard" ? "dashboard" : "wizard")}
-            className="gradient-primary cursor-pointer rounded-full px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:opacity-95"
-          >
-            {activeView === "wizard" ? "Volver al Panel" : es.actions.launchWizard}
-          </button>
+          {activeView === "wizard" && (
+            <button
+              type="button"
+              onClick={() => setActiveView("dashboard")}
+              className="rounded-full border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Volver al Panel
+            </button>
+          )}
         </header>
 
         {activeView === "wizard" && (

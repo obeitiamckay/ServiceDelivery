@@ -47,10 +47,20 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
   const [selected, setSelected] = useState<TicketItem | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
-  // Engineer triage state
+  // Engineer triage, assignment, status & comments state
   const [categories, setCategories] = useState<
     Array<{ id: string; name: string; parent_id: string | null }>
   >([]);
+  const [users, setUsers] = useState<Array<{ id: string; upn: string; display_name: string }>>([]);
+  const [statuses, setStatuses] = useState<Array<{ code: string; name: string }>>([]);
+  const [comments, setComments] = useState<
+    Array<{ id: string; author_id: string; body: string; is_internal: boolean; created_at: string }>
+  >([]);
+  const [assigneeId, setAssigneeId] = useState("");
+  const [nextStatusCode, setNextStatusCode] = useState("");
+  const [commentBody, setCommentBody] = useState("");
+  const [commentInternal, setCommentInternal] = useState(false);
+
   const [triageCategoryId, setTriageCategoryId] = useState("");
   const [triageImpact, setTriageImpact] = useState<"alto" | "medio" | "bajo">("medio");
   const [triageUrgency, setTriageUrgency] = useState<"critica" | "moderada" | "nula">("moderada");
@@ -63,6 +73,18 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
   const [file, setFile] = useState<File | null>(null);
 
   const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+
+  const loadTicketDetail = (ticketId: string) => {
+    fetch(`/api/v1/tickets/${ticketId}`, { headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((detail) => {
+        if (detail) {
+          setAssigneeId(detail.assignee_id ?? "");
+          setNextStatusCode(detail.status_code ?? "");
+          setComments(detail.comments ?? []);
+        }
+      });
+  };
 
   const loadTickets = () => {
     fetch(`/api/v1/catalogs/${catalogId}/tickets`, { headers })
@@ -83,6 +105,12 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
     fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers })
       .then((r) => (r.ok ? r.json() : []))
       .then(setCategories);
+    fetch(`/api/v1/catalogs/${catalogId}/statuses`, { headers })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setStatuses);
+    fetch("/api/v1/rbac/users", { headers })
+      .then((r) => (r.ok ? r.json() : []))
+      .then(setUsers);
   }, [catalogId]);
 
   useEffect(() => {
@@ -90,7 +118,9 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
       setTriageCategoryId(selected.category_id ?? "");
       setTriageImpact(selected.impact ?? "medio");
       setTriageUrgency(selected.urgency ?? "moderada");
+      setNextStatusCode(selected.status_code);
       setTriageMsg(null);
+      loadTicketDetail(selected.id);
     }
   }, [selected?.id]);
 
@@ -131,6 +161,50 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
       body: JSON.stringify({ action }),
     });
     loadTickets();
+  };
+
+  const handleAssign = async () => {
+    if (!selected || !assigneeId) return;
+    const res = await fetch(`/api/v1/tickets/${selected.id}/assign`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ assignee_id: assigneeId }),
+    });
+    if (res.ok) {
+      setTriageMsg("Ticket asignado al ingeniero.");
+      loadTickets();
+      loadTicketDetail(selected.id);
+    }
+  };
+
+  const handleStatusTransition = async () => {
+    if (!selected || !nextStatusCode) return;
+    const res = await fetch(`/api/v1/tickets/${selected.id}/transition`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ status_code: nextStatusCode }),
+    });
+    if (res.ok) {
+      setTriageMsg(`Estado actualizado a: ${nextStatusCode}`);
+      loadTickets();
+      loadTicketDetail(selected.id);
+    } else {
+      const err = await res.json().catch(() => null);
+      setTriageMsg(err?.detail ?? "No se pudo cambiar el estado.");
+    }
+  };
+
+  const handleAddComment = async () => {
+    if (!selected || !commentBody.trim()) return;
+    const res = await fetch(`/api/v1/tickets/${selected.id}/comments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify({ body: commentBody.trim(), is_internal: commentInternal }),
+    });
+    if (res.ok) {
+      setCommentBody("");
+      loadTicketDetail(selected.id);
+    }
   };
 
   const handleTriageUpdate = async () => {
@@ -340,6 +414,102 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
                 Actualizar Triage y SLA
               </button>
               {triageMsg && <p className="text-[11px] font-medium text-emerald-700">{triageMsg}</p>}
+            </div>
+
+            {/* Asignación de Ingeniero y Cambio de Estado */}
+            <div className="mt-4 space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
+              <p className="font-semibold text-slate-900">Gestión del Ticket</p>
+              <div className="flex gap-2">
+                <select
+                  value={assigneeId}
+                  onChange={(e) => setAssigneeId(e.target.value)}
+                  className="flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                >
+                  <option value="">Sin ingeniero asignado</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.display_name} ({u.upn})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleAssign}
+                  className="rounded-full border border-slate-200 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Asignar
+                </button>
+              </div>
+              <div className="flex gap-2">
+                <select
+                  value={nextStatusCode}
+                  onChange={(e) => setNextStatusCode(e.target.value)}
+                  className="flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                >
+                  {statuses.map((s) => (
+                    <option key={s.code} value={s.code}>
+                      Estado: {s.name}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleStatusTransition}
+                  className="rounded-full border border-slate-200 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cambiar Estado
+                </button>
+              </div>
+            </div>
+
+            {/* Comentarios y Notas */}
+            <div className="mt-4 space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
+              <p className="font-semibold text-slate-900">
+                Seguimiento y Notas ({comments.length})
+              </p>
+              {comments.length > 0 && (
+                <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                  {comments.map((c) => (
+                    <div
+                      key={c.id}
+                      className={`rounded-xl px-3 py-2 text-[11px] ${
+                        c.is_internal
+                          ? "border border-amber-200 bg-amber-50 text-amber-900"
+                          : "bg-slate-50 text-slate-700"
+                      }`}
+                    >
+                      <span className="font-semibold">
+                        {c.is_internal ? "[Nota interna] " : ""}
+                      </span>
+                      {c.body}
+                    </div>
+                  ))}
+                </div>
+              )}
+              <textarea
+                rows={2}
+                placeholder="Escribe una actualización para el usuario o nota interna..."
+                value={commentBody}
+                onChange={(e) => setCommentBody(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+              />
+              <div className="flex items-center justify-between">
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={commentInternal}
+                    onChange={(e) => setCommentInternal(e.target.checked)}
+                  />
+                  Nota interna (solo técnicos)
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAddComment}
+                  className="rounded-full border border-slate-200 px-3.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Agregar Nota
+                </button>
+              </div>
             </div>
 
             {selected.status_code === "resuelto" && (
