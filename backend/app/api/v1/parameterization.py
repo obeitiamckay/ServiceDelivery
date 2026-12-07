@@ -6,15 +6,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.security import get_optional_current_user
 from app.db.models import (
     CatalogSchedule,
     DynamicField,
     TicketCategory,
     TicketPriority,
     TicketStatus,
+    User,
 )
 from app.db.session import get_db
 from app.services.catalog_service import CatalogService
+from app.services.config_audit_service import ConfigAuditService
 from app.services.parameterization_service import (
     DEFAULT_WEEKLY_HOURS,
     ParameterizationNotFoundError,
@@ -29,6 +32,15 @@ class SystemSettingsUpdate(BaseModel):
     organization_name: str = Field(min_length=2, max_length=200)
     language_mode: Literal["es_only", "bilingual"] = "es_only"
     default_language: Literal["es", "en"] = "es"
+    logo_media_id: uuid.UUID | None = None
+    timezone: str | None = None
+    date_format: str | None = None
+    time_format: Literal["24h", "12h"] | None = None
+    currency: str | None = None
+    base_url: str | None = None
+    default_notification_email: str | None = None
+    numbering_config: dict[str, Any] | None = None
+    sla_thresholds: dict[str, Any] | None = None
     branding: dict[str, Any] | None = None
 
 
@@ -55,6 +67,9 @@ class StatusCreate(BaseModel):
     auto_close_minutes: int | None = Field(default=None, ge=1)
     require_end_user_close: bool = False
     is_terminal: bool = False
+    is_initial: bool = False
+    is_reopen_status: bool = False
+    description: str | None = None
     sort_order: int = 0
 
 
@@ -112,26 +127,107 @@ class WizardStepUpdate(BaseModel):
     ldap_config: dict[str, Any] | None = None
 
 
+@router.get("/system/settings")
+def get_system_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
+    svc = CatalogService(db)
+    sys_settings = svc.get_or_create_system_settings()
+    db.commit()
+    return {
+        "organization_name": sys_settings.organization_name,
+        "logo_media_id": str(sys_settings.logo_media_id) if sys_settings.logo_media_id else None,
+        "logo_url": f"/api/v1/media/{sys_settings.logo_media_id}" if sys_settings.logo_media_id else None,
+        "timezone": sys_settings.timezone,
+        "date_format": sys_settings.date_format,
+        "time_format": sys_settings.time_format,
+        "currency": sys_settings.currency,
+        "base_url": sys_settings.base_url,
+        "default_notification_email": sys_settings.default_notification_email,
+        "numbering_config": sys_settings.numbering_config,
+        "sla_thresholds": sys_settings.sla_thresholds,
+        "language_mode": sys_settings.language_mode,
+        "default_language": sys_settings.default_language,
+        "setup_completed": sys_settings.setup_completed,
+        "sample_data_loaded": sys_settings.sample_data_loaded,
+        "branding": sys_settings.branding,
+    }
+
+
 @router.put("/system/settings")
 def update_system_settings(
-    payload: SystemSettingsUpdate, db: Session = Depends(get_db)
+    payload: SystemSettingsUpdate,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> dict[str, Any]:
     svc = CatalogService(db)
     sys_settings = svc.get_or_create_system_settings()
+    before = {
+        "organization_name": sys_settings.organization_name,
+        "language_mode": sys_settings.language_mode,
+        "default_language": sys_settings.default_language,
+        "timezone": sys_settings.timezone,
+        "date_format": sys_settings.date_format,
+        "time_format": sys_settings.time_format,
+        "currency": sys_settings.currency,
+        "base_url": sys_settings.base_url,
+        "default_notification_email": sys_settings.default_notification_email,
+        "numbering_config": sys_settings.numbering_config,
+        "sla_thresholds": sys_settings.sla_thresholds,
+    }
     sys_settings.organization_name = payload.organization_name
     sys_settings.language_mode = payload.language_mode
     sys_settings.default_language = (
         "es" if payload.language_mode == "es_only" else payload.default_language
     )
+    fields_set = payload.model_fields_set
+    if "logo_media_id" in fields_set:
+        sys_settings.logo_media_id = payload.logo_media_id
+    if payload.timezone is not None:
+        sys_settings.timezone = payload.timezone
+    if payload.date_format is not None:
+        sys_settings.date_format = payload.date_format
+    if payload.time_format is not None:
+        sys_settings.time_format = payload.time_format
+    if payload.currency is not None:
+        sys_settings.currency = payload.currency
+    if payload.base_url is not None:
+        sys_settings.base_url = payload.base_url
+    if "default_notification_email" in fields_set:
+        sys_settings.default_notification_email = payload.default_notification_email
+    if payload.numbering_config is not None:
+        sys_settings.numbering_config = payload.numbering_config
+    if payload.sla_thresholds is not None:
+        sys_settings.sla_thresholds = payload.sla_thresholds
     if payload.branding is not None:
         sys_settings.branding = payload.branding
-    db.commit()
-    return {
+
+    after = {
         "organization_name": sys_settings.organization_name,
+        "logo_media_id": str(sys_settings.logo_media_id) if sys_settings.logo_media_id else None,
+        "logo_url": f"/api/v1/media/{sys_settings.logo_media_id}" if sys_settings.logo_media_id else None,
+        "timezone": sys_settings.timezone,
+        "date_format": sys_settings.date_format,
+        "time_format": sys_settings.time_format,
+        "currency": sys_settings.currency,
+        "base_url": sys_settings.base_url,
+        "default_notification_email": sys_settings.default_notification_email,
+        "numbering_config": sys_settings.numbering_config,
+        "sla_thresholds": sys_settings.sla_thresholds,
         "language_mode": sys_settings.language_mode,
         "default_language": sys_settings.default_language,
         "branding": sys_settings.branding,
     }
+    ConfigAuditService(db).record(
+        section="organization",
+        entity_type="system_settings",
+        entity_id="1",
+        action="update",
+        actor=current_user,
+        before_value=before,
+        after_value=after,
+        summary=f"Configuración de organización '{sys_settings.organization_name}' actualizada",
+    )
+    db.commit()
+    return after
 
 
 @router.get("/catalogs/{catalog_id}/schedule")
@@ -161,15 +257,43 @@ def get_schedule(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[s
 
 @router.put("/catalogs/{catalog_id}/schedule")
 def upsert_schedule(
-    catalog_id: uuid.UUID, payload: ScheduleUpsert, db: Session = Depends(get_db)
+    catalog_id: uuid.UUID,
+    payload: ScheduleUpsert,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> dict[str, Any]:
     svc = ParameterizationService(db)
+    existing = db.scalar(select(CatalogSchedule).where(CatalogSchedule.catalog_id == catalog_id))
+    before = (
+        {
+            "timezone": existing.timezone,
+            "weekly_hours": existing.weekly_hours,
+            "holidays": existing.holidays,
+        }
+        if existing
+        else None
+    )
     try:
         sched = svc.upsert_schedule(
             catalog_id,
             timezone=payload.timezone,
             weekly_hours=payload.weekly_hours,
             holidays=payload.holidays,
+        )
+        ConfigAuditService(db).record(
+            section="schedule",
+            entity_type="catalog_schedule",
+            entity_id=sched.id,
+            catalog_id=catalog_id,
+            action="update" if before else "create",
+            actor=current_user,
+            before_value=before,
+            after_value={
+                "timezone": sched.timezone,
+                "weekly_hours": sched.weekly_hours,
+                "holidays_count": len(sched.holidays or []),
+            },
+            summary=f"Horario laboral actualizado ({sched.timezone}, {len(sched.holidays or [])} feriados)",
         )
         db.commit()
     except ParameterizationNotFoundError as exc:
@@ -206,7 +330,11 @@ def list_statuses(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> list[
             "auto_close_minutes": r.auto_close_minutes,
             "require_end_user_close": r.require_end_user_close,
             "is_terminal": r.is_terminal,
+            "is_initial": r.is_initial,
+            "is_reopen_status": r.is_reopen_status,
+            "description": r.description,
             "sort_order": r.sort_order,
+            "is_active": r.is_active,
         }
         for r in rows
     ]
@@ -239,7 +367,10 @@ def apply_recommended_statuses(
 
 @router.post("/catalogs/{catalog_id}/statuses", status_code=status.HTTP_201_CREATED)
 def create_status(
-    catalog_id: uuid.UUID, payload: StatusCreate, db: Session = Depends(get_db)
+    catalog_id: uuid.UUID,
+    payload: StatusCreate,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> dict[str, Any]:
     svc = ParameterizationService(db)
     try:
@@ -248,6 +379,17 @@ def create_status(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     st = TicketStatus(catalog_id=catalog_id, **payload.model_dump())
     db.add(st)
+    db.flush()
+    ConfigAuditService(db).record(
+        section="lifecycle",
+        entity_type="ticket_status",
+        entity_id=st.id,
+        catalog_id=catalog_id,
+        action="create",
+        actor=current_user,
+        after_value={"code": st.code, "name": st.name, "clock_behavior": st.clock_behavior},
+        summary=f"Estado '{st.name}' ({st.code}) creado",
+    )
     db.commit()
     return {"id": str(st.id), "code": st.code, "name": st.name}
 
@@ -413,6 +555,7 @@ def upsert_priority_matrix(
     cells: list[PriorityMatrixCell],
     category_id: uuid.UUID | None = None,
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> list[dict[str, Any]]:
     from app.db.models import PriorityMatrix
 
@@ -436,6 +579,16 @@ def upsert_priority_matrix(
             existing.priority_code = cell.priority_code
             existing.sla_response_minutes = cell.sla_response_minutes
             existing.sla_resolution_minutes = cell.sla_resolution_minutes
+    ConfigAuditService(db).record(
+        section="priority_matrix",
+        entity_type="priority_matrix",
+        entity_id=str(category_id) if category_id else "catalog_default",
+        catalog_id=catalog_id,
+        action="update",
+        actor=current_user,
+        after_value={"cells_updated": len(cells), "category_id": str(category_id) if category_id else None},
+        summary=f"Matriz de prioridades actualizada ({len(cells)} celdas)",
+    )
     db.commit()
     return get_priority_matrix(catalog_id, category_id=category_id, db=db)
 

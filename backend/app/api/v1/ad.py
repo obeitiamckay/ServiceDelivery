@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.security import require_permission
 from app.db.models import AdComputer, AdDomain, AdGroupRoleMapping, AdRoom, User
 from app.db.session import get_db
+from app.services.config_audit_service import ConfigAuditService
 from app.services.ldap_service import LdapService
 
 router = APIRouter()
@@ -110,10 +111,20 @@ def list_ad_domains(
 def create_ad_domain(
     payload: AdDomainCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("ad.sync")),
+    current_user: User = Depends(require_permission("ad.sync")),
 ) -> dict[str, Any]:
     domain = AdDomain(**payload.model_dump())
     db.add(domain)
+    db.flush()
+    ConfigAuditService(db).record(
+        section="directory",
+        entity_type="ad_domain",
+        entity_id=domain.id,
+        action="create",
+        actor=current_user,
+        after_value={"domain_name": domain.domain_name, "ldap_url": domain.ldap_url, "base_dn": domain.base_dn},
+        summary=f"Dominio Active Directory '{domain.domain_name}' registrado",
+    )
     db.commit()
     return {"id": str(domain.id), "domain_name": domain.domain_name}
 

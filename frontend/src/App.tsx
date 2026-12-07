@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Activity,
+  AlertCircle,
   CheckCircle2,
   Inbox,
   Layers,
@@ -30,6 +31,8 @@ interface HealthInfo {
 
 interface SystemInfo {
   organization_name: string;
+  logo_url?: string | null;
+  timezone?: string;
   language_mode: string;
   default_language: string;
   max_catalogs: number;
@@ -66,11 +69,17 @@ export function App() {
   const [catalogs, setCatalogs] = useState<CatalogSummary[]>([]);
   const [selectedCatalogId, setSelectedCatalogId] = useState<string>("");
   const [activeView, setActiveView] = useState<ActiveView>("dashboard");
+  const [wizardPaused, setWizardPaused] = useState(false);
 
   const refreshData = () => {
     fetch("/api/v1/system/info")
       .then((r) => (r.ok ? r.json() : null))
-      .then(setSystemInfo)
+      .then((info: SystemInfo | null) => {
+        setSystemInfo(info);
+        if (info && !info.setup_completed && !wizardPaused) {
+          setActiveView("wizard");
+        }
+      })
       .catch(() => null);
 
     fetch("/api/v1/catalogs")
@@ -109,7 +118,61 @@ export function App() {
     localStorage.removeItem("sd_user");
     setToken(null);
     setCurrentUser(null);
+    setWizardPaused(false);
   };
+
+  // First-boot commercial onboarding experience
+  const forceOnboardingScreen =
+    systemInfo !== null && !systemInfo.setup_completed && !wizardPaused;
+
+  if (forceOnboardingScreen) {
+    return (
+      <div className="min-h-screen bg-[#FAFAFC] px-6 py-8 text-slate-900">
+        <div className="mx-auto mb-6 flex max-w-6xl items-center justify-between">
+          <div className="flex items-center gap-3">
+            {systemInfo.logo_url ? (
+              <img
+                src={systemInfo.logo_url}
+                alt="Logo"
+                className="h-9 w-9 rounded-xl border border-slate-200 bg-white object-contain p-1"
+              />
+            ) : (
+              <div className="gradient-primary flex h-9 w-9 items-center justify-center rounded-xl text-sm font-bold text-white">
+                SD
+              </div>
+            )}
+            <div>
+              <h1 className="text-lg font-bold text-slate-900">
+                {systemInfo.organization_name || es.appName}
+              </h1>
+              <p className="text-xs text-slate-500">
+                Configuración inicial guiada · {currentUser?.display_name || currentUser?.upn}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={logout}
+            className="flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-medium text-slate-600 hover:text-red-600"
+          >
+            <LogOut className="h-3.5 w-3.5" /> Salir
+          </button>
+        </div>
+        <SetupWizard
+          token={token}
+          onActivated={() => {
+            setWizardPaused(false);
+            refreshData();
+            setActiveView("tickets");
+          }}
+          onPause={() => {
+            setWizardPaused(true);
+            setActiveView("dashboard");
+          }}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-white text-slate-900">
@@ -118,12 +181,20 @@ export function App() {
       {/* Sidebar */}
       <aside className="flex w-64 flex-col border-r border-slate-200/80 bg-[#FAFAFC] px-4 py-5">
         <div className="mb-4 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-2xs">
-          <div className="flex items-center gap-2.5">
-            <div className="gradient-primary flex h-7 w-7 items-center justify-center rounded-lg text-xs font-bold text-white">
-              SD
-            </div>
-            <div>
-              <p className="text-xs font-semibold text-slate-900">
+          <div className="flex items-center gap-2.5 overflow-hidden">
+            {systemInfo?.logo_url ? (
+              <img
+                src={systemInfo.logo_url}
+                alt="Logo"
+                className="h-7 w-7 shrink-0 rounded-lg object-contain"
+              />
+            ) : (
+              <div className="gradient-primary flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold text-white">
+                SD
+              </div>
+            )}
+            <div className="min-w-0">
+              <p className="truncate text-xs font-semibold text-slate-900">
                 {systemInfo?.organization_name ?? es.appName}
               </p>
               <p className="text-[11px] text-slate-500">
@@ -132,7 +203,7 @@ export function App() {
               </p>
             </div>
           </div>
-          <Layers className="h-4 w-4 text-slate-400" />
+          <Layers className="h-4 w-4 shrink-0 text-slate-400" />
         </div>
 
         {catalogs.length > 0 && (
@@ -189,7 +260,7 @@ export function App() {
             }`}
           >
             <Settings className="h-4 w-4 text-violet-600" />
-            {es.nav.settings}
+            Administración
           </button>
           <button
             type="button"
@@ -204,10 +275,29 @@ export function App() {
 
       {/* Main Content */}
       <main className="flex-1 px-8 py-6">
+        {systemInfo && !systemInfo.setup_completed && activeView !== "wizard" && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+              <span>
+                La configuración inicial todavía está en progreso. Puedes reanudar exactamente en el
+                paso donde te quedaste.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveView("wizard")}
+              className="gradient-primary cursor-pointer rounded-full px-4 py-1.5 text-xs font-semibold text-white"
+            >
+              Reanudar Asistente
+            </button>
+          </div>
+        )}
+
         <header className="mb-8 flex items-center justify-between border-b border-slate-100 pb-5">
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-slate-900">
-              {es.appName}
+              {systemInfo?.organization_name || es.appName}
             </h1>
             <p className="text-sm text-slate-500">{es.subtitle}</p>
           </div>
@@ -215,7 +305,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setActiveView("dashboard")}
-              className="rounded-full border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="cursor-pointer rounded-full border border-slate-200 px-5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               Volver al Panel
             </button>
@@ -226,8 +316,13 @@ export function App() {
           <SetupWizard
             token={token}
             onActivated={() => {
+              setWizardPaused(false);
               refreshData();
-              setActiveView("catalog");
+              setActiveView("tickets");
+            }}
+            onPause={() => {
+              setWizardPaused(true);
+              setActiveView("dashboard");
             }}
           />
         )}
@@ -235,20 +330,39 @@ export function App() {
         {activeView === "roles" && <RoleManager token={token} />}
 
         {activeView === "settings" && (
-          <SettingsConsole catalogId={selectedCatalogId} token={token} />
+          <SettingsConsole
+            catalogId={selectedCatalogId}
+            token={token}
+            onConfigChanged={refreshData}
+          />
         )}
 
-        {activeView === "tickets" && selectedCatalogId && (
-          <TicketBoard catalogId={selectedCatalogId} token={token} />
-        )}
+        {activeView === "tickets" &&
+          (selectedCatalogId ? (
+            <TicketBoard catalogId={selectedCatalogId} token={token} />
+          ) : (
+            <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+            </div>
+          ))}
 
-        {activeView === "catalog" && selectedCatalogId && (
-          <ServiceCatalogPortal catalogId={selectedCatalogId} token={token} />
-        )}
+        {activeView === "catalog" &&
+          (selectedCatalogId ? (
+            <ServiceCatalogPortal catalogId={selectedCatalogId} token={token} />
+          ) : (
+            <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+            </div>
+          ))}
 
-        {activeView === "analytics" && selectedCatalogId && (
-          <AnalyticsDashboard catalogId={selectedCatalogId} token={token} />
-        )}
+        {activeView === "analytics" &&
+          (selectedCatalogId ? (
+            <AnalyticsDashboard catalogId={selectedCatalogId} token={token} />
+          ) : (
+            <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+            </div>
+          ))}
 
         {activeView === "dashboard" && (
           <section className="grid gap-4 md:grid-cols-3">
@@ -266,11 +380,13 @@ export function App() {
             </div>
 
             <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs">
-              <span className="text-xs font-medium text-slate-500">Idioma de Plataforma</span>
+              <span className="text-xs font-medium text-slate-500">Idioma y Zona Horaria</span>
               <p className="mt-2 text-lg font-semibold text-slate-900">
                 {systemInfo?.language_mode === "bilingual" ? "Español / Inglés" : "Solo Español"}
               </p>
-              <p className="mt-1 text-xs text-slate-500">Parametrizable desde el Asistente</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {systemInfo?.timezone ?? "America/Panama"} · Configurable en Administración
+              </p>
             </div>
 
             <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs">

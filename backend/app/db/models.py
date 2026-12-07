@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -26,6 +26,33 @@ class SystemSetting(Base):
     default_language: Mapped[str] = mapped_column(String(5), nullable=False, default="es")
     max_catalogs: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     setup_completed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    logo_media_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_objects.id", ondelete="SET NULL"), nullable=True
+    )
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="America/Panama")
+    date_format: Mapped[str] = mapped_column(String(32), nullable=False, default="DD/MM/YYYY")
+    time_format: Mapped[str] = mapped_column(String(16), nullable=False, default="24h")
+    currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
+    base_url: Mapped[str] = mapped_column(
+        String(512), nullable=False, default="http://localhost:5173"
+    )
+    default_notification_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    numbering_config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: {
+            "incidente": {"prefix": "INC", "padding": 4},
+            "solicitud": {"prefix": "SOL", "padding": 4},
+            "problema": {"prefix": "PRB", "padding": 4},
+            "cambio": {"prefix": "CHG", "padding": 4},
+        },
+    )
+    sla_thresholds: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: {"yellow_pct": 50, "orange_pct": 75, "red_pct": 100},
+    )
+    sample_data_loaded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     branding: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
         nullable=False,
@@ -167,6 +194,9 @@ class TicketStatus(Base):
     auto_close_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     require_end_user_close: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_terminal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_initial: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    is_reopen_status: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
@@ -615,9 +645,15 @@ class EmailTemplate(Base):
         UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=True
     )
     template_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False, default="")
+    event_trigger: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     subject_template: Mapped[str] = mapped_column(String(255), nullable=False)
     body_template: Mapped[str] = mapped_column(Text, nullable=False)
+    available_variables: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class ServiceCatalogItem(Base):
@@ -639,6 +675,16 @@ class ServiceCatalogItem(Base):
     default_priority_code: Mapped[str] = mapped_column(String(64), nullable=False, default="media")
     estimated_sla_label: Mapped[str] = mapped_column(String(64), nullable=False, default="4 horas")
     form_schema: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    approval_config: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: {
+            "mode": "manager_ad",
+            "approver_user_ids": [],
+            "approver_role_code": None,
+            "auto_approve_without_manager": False,
+        },
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -855,6 +901,152 @@ class PriorityMatrix(Base):
     priority_code: Mapped[str] = mapped_column(String(64), nullable=False)
     sla_response_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     sla_resolution_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+
+
+class OnboardingWizardState(Base):
+    """Global 10-step onboarding wizard state (singleton row id=1), resumable & skippable."""
+
+    __tablename__ = "onboarding_wizard_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    active_catalog_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="SET NULL"), nullable=True
+    )
+    current_step: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    completed_steps: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list)
+    skipped_steps: Mapped[list[int]] = mapped_column(JSONB, nullable=False, default=list)
+    step_drafts: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    # 'not_started' | 'in_progress' | 'completed'
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="not_started")
+    started_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    completed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class StatusTransition(Base):
+    """Configurable directed lifecycle transition graph per catalog."""
+
+    __tablename__ = "status_transitions"
+    __table_args__ = (
+        UniqueConstraint(
+            "catalog_id", "from_status_code", "to_status_code", name="uq_status_transition_pair"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_status_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    to_status_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(120), nullable=False)
+    allowed_role_codes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    required_fields: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class SlaPolicy(Base):
+    """Configurable SLA policy per catalog (business_hours or 24x7, multi-policy ready)."""
+
+    __tablename__ = "sla_policies"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    calendar_mode: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="business_hours"
+    )  # 'business_hours' | '24x7'
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    apply_order: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    match_conditions: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    targets_by_priority: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    warning_threshold_pct: Mapped[int] = mapped_column(Integer, nullable=False, default=75)
+    escalation_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class SupportGroup(Base):
+    """Support queue / group (L1/L2/L3) with assignment mode and supervisor."""
+
+    __tablename__ = "support_groups"
+    __table_args__ = (
+        UniqueConstraint("catalog_id", "code", name="uq_support_group_catalog_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    code: Mapped[str] = mapped_column(String(64), nullable=False)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    support_level: Mapped[str] = mapped_column(String(16), nullable=False, default="L1")
+    supervisor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    assignment_mode: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="manual"
+    )  # 'manual' | 'round_robin' | 'least_loaded'
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class SupportGroupMember(Base):
+    """Membership linking an agent User to a SupportGroup."""
+
+    __tablename__ = "support_group_members"
+
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    is_lead: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ConfigAuditLog(Base):
+    """Immutable audit log of every administrative configuration change."""
+
+    __tablename__ = "config_audit_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    section: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    entity_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    action: Mapped[str] = mapped_column(String(32), nullable=False)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_name: Mapped[str] = mapped_column(String(200), nullable=False, default="Sistema")
+    actor_upn: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    before_value: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    after_value: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    summary: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
 

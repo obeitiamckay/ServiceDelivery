@@ -46,6 +46,7 @@ RECOMMENDED_STATUSES: list[dict[str, Any]] = [
         "auto_close_minutes": None,
         "require_end_user_close": False,
         "is_terminal": False,
+        "is_initial": True,
         "sort_order": 1,
     },
     {

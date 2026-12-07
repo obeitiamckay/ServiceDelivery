@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.security import require_permission
 from app.db.models import EmailChannel, Ticket, User
 from app.db.session import get_db
+from app.services.config_audit_service import ConfigAuditService
 from app.services.email_service import EmailService
 from app.services.ticket_service import InvalidTicketTransitionError, TicketService
 
@@ -54,10 +55,26 @@ def list_email_channels(
 def create_email_channel(
     payload: EmailChannelCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("system.admin")),
+    current_user: User = Depends(require_permission("system.admin")),
 ) -> dict[str, Any]:
     channel = EmailChannel(**payload.model_dump())
     db.add(channel)
+    db.flush()
+    ConfigAuditService(db).record(
+        section="email",
+        entity_type="email_channel",
+        entity_id=channel.id,
+        catalog_id=channel.catalog_id,
+        action="create",
+        actor=current_user,
+        after_value={
+            "name": channel.name,
+            "smtp_host": channel.smtp_host,
+            "from_address": channel.from_address,
+            "imap_host": channel.imap_host,
+        },
+        summary=f"Canal de correo '{channel.name}' creado",
+    )
     db.commit()
     return {"id": str(channel.id), "name": channel.name}
 

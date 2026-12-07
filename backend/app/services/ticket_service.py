@@ -10,6 +10,7 @@ from app.db.models import (
     CatalogSchedule,
     LifecycleAuditEvent,
     ServiceCatalog,
+    SystemSetting,
     Ticket,
     TicketComment,
     TicketPriority,
@@ -38,16 +39,23 @@ class TicketNotFoundError(LookupError):
     pass
 
 
-def compute_sla_flag(ticket: Ticket) -> dict[str, Any]:
+def compute_sla_flag(
+    ticket: Ticket, thresholds: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    cfg = thresholds or {}
+    red_pct = float(cfg.get("red_pct", 100.0))
+    orange_pct = float(cfg.get("orange_pct", 75.0))
+    yellow_pct = float(cfg.get("yellow_pct", 50.0))
+
     target_seconds = max(1, ticket.sla_target_minutes * 60)
     pct = round((ticket.sla_elapsed_working_seconds / target_seconds) * 100, 1)
-    if pct >= 100.0:
+    if pct >= red_pct:
         flag = "red"
         label = "Vencido"
-    elif pct >= 75.0:
+    elif pct >= orange_pct:
         flag = "orange"
         label = "Por vencer"
-    elif pct >= 50.0:
+    elif pct >= yellow_pct:
         flag = "yellow"
         label = "En seguimiento"
     else:
@@ -67,7 +75,13 @@ class TicketService:
         self.db = db
 
     def _next_ticket_number(self, catalog_id: uuid.UUID, ticket_type: str) -> str:
-        prefix = "INC" if ticket_type == "incidente" else "SOL"
+        sys_settings = self.db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
+        numbering = (sys_settings.numbering_config or {}) if sys_settings else {}
+        type_cfg = numbering.get(ticket_type) or {}
+        default_prefix = "INC" if ticket_type == "incidente" else "SOL"
+        prefix = str(type_cfg.get("prefix") or default_prefix).upper()
+        padding = max(1, int(type_cfg.get("padding") or 4))
+
         seq = self.db.scalar(
             select(TicketSequence)
             .where(
@@ -82,7 +96,7 @@ class TicketService:
         else:
             seq.last_number += 1
         self.db.flush()
-        return f"{prefix}-{seq.last_number:04d}"
+        return f"{prefix}-{seq.last_number:0{padding}d}"
 
     def _get_schedule(self, catalog_id: uuid.UUID) -> CatalogSchedule | None:
         return self.db.scalar(
@@ -144,13 +158,22 @@ class TicketService:
         sla_minutes = prio.resolution_target_minutes if prio else 480
         number = self._next_ticket_number(catalog_id, ticket_type)
 
+        initial_status = self.db.scalar(
+            select(TicketStatus).where(
+                TicketStatus.catalog_id == catalog_id,
+                TicketStatus.is_initial.is_(True),
+                TicketStatus.is_active.is_(True),
+            )
+        )
+        initial_status_code = initial_status.code if initial_status else "nuevo"
+
         ticket = Ticket(
             catalog_id=catalog_id,
             ticket_number=number,
             ticket_type=ticket_type,
             title=title,
             description=description,
-            status_code="nuevo",
+            status_code=initial_status_code,
             priority_code=priority_code,
             category_id=category_id,
             requester_id=requester.id,

@@ -16,11 +16,14 @@ from app.db.models import (
     LifecycleAuditEvent,
     ServiceCatalogItem,
     SharepointLink,
+    SystemSetting,
     Ticket,
     TicketApproval,
     User,
 )
 from app.db.session import get_db
+from app.services.config_audit_service import ConfigAuditService
+from app.services.email_service import EmailService
 from app.services.ticket_service import TicketService
 
 router = APIRouter()
@@ -35,6 +38,7 @@ class CatalogItemCreate(BaseModel):
     default_priority_code: str = "media"
     estimated_sla_label: str = "4 horas"
     form_schema: list[dict[str, Any]] = Field(default_factory=list)
+    approval_config: dict[str, Any] | None = None
     sort_order: int = 0
 
 
@@ -87,6 +91,7 @@ def list_catalog_items(
             "default_priority_code": i.default_priority_code,
             "estimated_sla_label": i.estimated_sla_label,
             "form_schema": i.form_schema,
+            "approval_config": i.approval_config,
         }
         for i in rows
     ]
@@ -97,15 +102,28 @@ def create_catalog_item(
     catalog_id: uuid.UUID,
     payload: CatalogItemCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("catalog.manage_params")),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
 ) -> dict[str, Any]:
-    item = ServiceCatalogItem(catalog_id=catalog_id, **payload.model_dump())
+    data = payload.model_dump(exclude_none=True)
+    item = ServiceCatalogItem(catalog_id=catalog_id, **data)
     db.add(item)
+    db.flush()
+    ConfigAuditService(db).record(
+        section="categories_catalog",
+        entity_type="service_catalog_item",
+        entity_id=item.id,
+        catalog_id=catalog_id,
+        action="create",
+        actor=current_user,
+        after_value={"name": item.name, "requires_approval": item.requires_approval},
+        summary=f"Servicio '{item.name}' creado en catálogo",
+    )
     db.commit()
     return {
         "id": str(item.id),
         "name": item.name,
         "requires_approval": item.requires_approval,
+        "approval_config": item.approval_config,
     }
 
 
@@ -114,7 +132,9 @@ class CatalogItemUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=150)
     description: str | None = None
     requires_approval: bool | None = None
+    default_priority_code: str | None = None
     estimated_sla_label: str | None = None
+    approval_config: dict[str, Any] | None = None
 
 
 @router.patch("/catalog-items/{item_id}")
@@ -122,13 +142,33 @@ def update_catalog_item(
     item_id: uuid.UUID,
     payload: CatalogItemUpdate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("catalog.manage_params")),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
 ) -> dict[str, Any]:
     item = db.scalar(select(ServiceCatalogItem).where(ServiceCatalogItem.id == item_id))
     if item is None:
         raise HTTPException(status_code=404, detail="Servicio no encontrado")
+    before = {
+        "name": item.name,
+        "requires_approval": item.requires_approval,
+        "estimated_sla_label": item.estimated_sla_label,
+    }
     for k, v in payload.model_dump(exclude_unset=True).items():
         setattr(item, k, v)
+    ConfigAuditService(db).record(
+        section="categories_catalog",
+        entity_type="service_catalog_item",
+        entity_id=item.id,
+        catalog_id=item.catalog_id,
+        action="update",
+        actor=current_user,
+        before_value=before,
+        after_value={
+            "name": item.name,
+            "requires_approval": item.requires_approval,
+            "estimated_sla_label": item.estimated_sla_label,
+        },
+        summary=f"Servicio '{item.name}' actualizado",
+    )
     db.commit()
     return {
         "id": str(item.id),
@@ -136,7 +176,9 @@ def update_catalog_item(
         "name": item.name,
         "description": item.description,
         "requires_approval": item.requires_approval,
+        "default_priority_code": item.default_priority_code,
         "estimated_sla_label": item.estimated_sla_label,
+        "approval_config": item.approval_config,
     }
 
 
@@ -206,19 +248,36 @@ def request_catalog_item(
             db.add(approval)
             db.flush()
 
-            approve_url = f"/api/v1/public/approvals/{token}?decision=approved"
-            reject_url = f"/api/v1/public/approvals/{token}?decision=rejected"
+            sys_settings = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
+            base_url = (sys_settings.base_url if sys_settings else "").rstrip("/")
+            org_name = sys_settings.organization_name if sys_settings else "Mi Empresa"
+            approve_url = f"{base_url}/api/v1/public/approvals/{token}?decision=approved"
+            reject_url = f"{base_url}/api/v1/public/approvals/{token}?decision=rejected"
             if manager.email:
+                subj, body = EmailService(db).render_template(
+                    "manager_approval_request",
+                    {
+                        "ticket_number": ticket.ticket_number,
+                        "service_name": item.name,
+                        "requester_name": current_user.display_name,
+                        "approve_url": approve_url,
+                        "reject_url": reject_url,
+                        "organization_name": org_name,
+                    },
+                    catalog_id=item.catalog_id,
+                    fallback_subject=f"Aprobación requerida [{ticket.ticket_number}]: {item.name}",
+                    fallback_body=(
+                        f"{current_user.display_name} solicitó '{item.name}'.\n"
+                        f"Aprobar: {approve_url}\nRechazar: {reject_url}"
+                    ),
+                )
                 db.add(
                     EmailOutbox(
                         catalog_id=item.catalog_id,
                         ticket_id=ticket.id,
                         to_addresses=[manager.email],
-                        subject=f"Aprobación requerida [{ticket.ticket_number}]: {item.name}",
-                        body_text=(
-                            f"{current_user.display_name} solicitó '{item.name}'.\n"
-                            f"Aprobar: {approve_url}\nRechazar: {reject_url}"
-                        ),
+                        subject=subj,
+                        body_text=body,
                         template_code="manager_approval_request",
                     )
                 )

@@ -1,1 +1,50 @@
-# ServiceDelivery
+# ServiceDelivery ITSM
+
+Plataforma ITSM modular (FastAPI + PostgreSQL 17 + React/TypeScript + Sidecar de observabilidad) diseñada para operar de forma 100% parametrizable desde la interfaz de administración y desplegarse en **Rocky Linux 10**.
+
+## Arquitectura del repositorio
+
+- `backend/` — API REST FastAPI (Python 3.12+, SQLAlchemy 2.0, `psycopg3`, Alembic, `pytest`).
+- `frontend/` — SPA React 19 + TypeScript + Vite 6 + Tailwind CSS v4.
+- `sidecar/` — Servicio independiente de monitoreo y mantenimiento en puerto `5000`.
+- `deploy/rocky10/` — Scripts de instalación/actualización, Nginx HTTPS, `systemd`, `cron` y bundle offline para Rocky Linux 10.
+
+## Configuración inicial (Fase 0 — Asistente de 10 pasos)
+
+En el primer arranque (`setup_completed = false`), tras crear el administrador inicial, la plataforma abre automáticamente el **Asistente de Configuración Inicial** en español (reanudable si se cierra y con pasos opcionales saltables):
+
+1. **Organización:** nombre, logo corporativo, zona horaria, idioma, formato de fecha/hora, moneda, URL base para enlaces en correos, prefijos/numeración (`INC`/`SOL`/`PRB`/`CHG`) y umbrales del semáforo SLA.
+2. **Horario laboral:** días y horas de atención, feriados y modo de reloj SLA predeterminado (horario laboral o 24×7).
+3. **Ciclo de vida del ticket:** catálogo editable de estados (incluyendo `reabierto`) y editor visual del grafo de transiciones permitidas (roles y campos obligatorios por transición) con valores ITIL precargables.
+4. **Prioridades:** matriz editable Impacto × Urgencia con vista previa en vivo.
+5. **Políticas SLA:** políticas configurables con metas de respuesta/resolución por prioridad y reloj laboral o 24×7.
+6. **Grupos y agentes:** creación de colas/grupos L1/L2/L3, alta de agentes, roles y membresías.
+7. **Categorías y catálogo de servicios:** árbol de categorías/subcategorías, servicios del portal con flujo de aprobación y reglas de triage.
+8. **Correo y plantillas:** canales SMTP saliente + IMAP entrante, prueba de conexión integrada y plantillas editables en español.
+9. **Directorio AD/LDAP (opcional):** auto-descubrimiento y sincronización de Active Directory.
+10. **Resumen final:** revisión consolidada antes de aplicar y opción de cargar datos de ejemplo.
+
+Toda la configuración queda editable en cualquier momento desde **Administración** (`SettingsConsole`) y cada cambio queda registrado en la **Bitácora de Configuración** (`config_audit_logs`: actor, sección, fecha y valores antes/después).
+
+## Despliegue y actualización en Rocky Linux 10
+
+### Instalación inicial
+```bash
+sudo bash deploy/rocky10/scripts/install-rocky10.sh
+```
+
+### Actualización de versión (pull + build + migraciones + reinicio)
+```bash
+sudo bash deploy/rocky10/scripts/upgrade-rocky10.sh
+```
+El script realiza respaldo de PostgreSQL (`pg_dump -Fc`), actualiza el repositorio (`git pull --ff-only`), instala dependencias, compila el frontend (`npm ci && npm run build`), aplica las migraciones (`alembic upgrade head`, incluida `0012_phase0_config_wizard`) y reinicia `servicedelivery-api.service` y `servicedelivery-scheduler.timer`.
+
+### Ejecución de pruebas en Rocky Linux 10
+```bash
+cd /opt/servicedelivery/backend
+set -a && source /etc/servicedelivery/servicedelivery.env && set +a
+/opt/servicedelivery/venv/bin/alembic upgrade head
+/opt/servicedelivery/venv/bin/pytest -v tests/test_phase0_wizard_config.py
+# Suite completa:
+/opt/servicedelivery/venv/bin/pytest -v
+```

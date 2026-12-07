@@ -17,6 +17,7 @@ from app.core.security import (
 )
 from app.db.models import LifecycleAuditEvent, Role, User
 from app.db.session import get_db
+from app.services.config_audit_service import ConfigAuditService
 from app.services.ldap_service import LdapService
 from app.services.rbac_service import (
     ALL_PERMISSIONS,
@@ -217,7 +218,7 @@ def list_roles(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
 def create_custom_role(
     payload: CustomRoleCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("rbac.manage")),
+    current_user: User = Depends(require_permission("rbac.manage")),
 ) -> dict[str, Any]:
     rbac = RbacService(db)
     try:
@@ -227,6 +228,20 @@ def create_custom_role(
             description=payload.description,
             is_technician_role=payload.is_technician_role,
             permissions=payload.permissions,
+        )
+        ConfigAuditService(db).record(
+            section="roles",
+            entity_type="role",
+            entity_id=role.id,
+            action="create",
+            actor=current_user,
+            after_value={
+                "code": role.code,
+                "name": role.name,
+                "is_technician_role": role.is_technician_role,
+                "permissions": role.permissions,
+            },
+            summary=f"Rol personalizado '{role.name}' creado",
         )
         db.commit()
     except ValueError as exc:
@@ -246,7 +261,7 @@ def create_custom_role(
 def assign_role(
     payload: RoleAssignRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("rbac.manage")),
+    current_user: User = Depends(require_permission("rbac.manage")),
 ) -> dict[str, Any]:
     rbac = RbacService(db)
     try:
@@ -255,6 +270,20 @@ def assign_role(
             role_id=payload.role_id,
             catalog_id=payload.catalog_id,
             assigned_via="manual",
+        )
+        ConfigAuditService(db).record(
+            section="roles",
+            entity_type="user_catalog_role",
+            entity_id=assignment.id,
+            catalog_id=payload.catalog_id,
+            action="create",
+            actor=current_user,
+            after_value={
+                "user_id": str(payload.user_id),
+                "role_id": str(payload.role_id),
+                "catalog_id": str(payload.catalog_id) if payload.catalog_id else None,
+            },
+            summary="Rol asignado a usuario",
         )
         db.commit()
     except LookupError as exc:

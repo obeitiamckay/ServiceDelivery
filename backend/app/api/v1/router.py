@@ -13,9 +13,11 @@ from app.api.v1.auth_rbac import router as auth_rbac_router
 from app.api.v1.automation import router as automation_router
 from app.api.v1.catalog_items import router as catalog_items_router
 from app.api.v1.cmdb_itsm import router as cmdb_itsm_router
+from app.api.v1.config_admin import router as config_admin_router
 from app.api.v1.email_channels import router as email_router
 from app.api.v1.maintenance import router as maintenance_router
 from app.api.v1.parameterization import router as parameterization_router
+from app.api.v1.setup_wizard import router as setup_wizard_router
 from app.api.v1.tickets import router as tickets_router
 from app.core.config import get_settings
 from app.db.session import get_db
@@ -37,6 +39,8 @@ router.include_router(catalog_items_router)
 router.include_router(cmdb_itsm_router)
 router.include_router(analytics_router)
 router.include_router(maintenance_router)
+router.include_router(setup_wizard_router)
+router.include_router(config_admin_router)
 
 
 class CatalogCreateRequest(BaseModel):
@@ -68,6 +72,17 @@ def system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
     catalogs = svc.list_catalogs()
     return {
         "organization_name": sys_settings.organization_name,
+        "logo_media_id": str(sys_settings.logo_media_id) if sys_settings.logo_media_id else None,
+        "logo_url": f"/api/v1/media/{sys_settings.logo_media_id}" if sys_settings.logo_media_id else None,
+        "timezone": sys_settings.timezone,
+        "date_format": sys_settings.date_format,
+        "time_format": sys_settings.time_format,
+        "currency": sys_settings.currency,
+        "base_url": sys_settings.base_url,
+        "default_notification_email": sys_settings.default_notification_email,
+        "numbering_config": sys_settings.numbering_config,
+        "sla_thresholds": sys_settings.sla_thresholds,
+        "sample_data_loaded": sys_settings.sample_data_loaded,
         "language_mode": sys_settings.language_mode,
         "default_language": sys_settings.default_language,
         "max_catalogs": sys_settings.max_catalogs,

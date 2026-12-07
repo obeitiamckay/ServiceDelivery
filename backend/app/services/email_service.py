@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (
     EmailChannel,
     EmailOutbox,
+    EmailTemplate,
     Ticket,
     TicketAttachment,
     TicketComment,
@@ -60,6 +61,84 @@ class EmailService:
         self.db = db
         self.smtp_factory = smtp_factory
         self.imap_factory = imap_factory
+
+    def test_connection(self, channel: EmailChannel) -> dict[str, Any]:
+        """Tests SMTP (and IMAP if configured) connectivity for a channel."""
+        smtp_ok = False
+        smtp_error: str | None = None
+        try:
+            smtp = self.smtp_factory(channel)
+            try:
+                if hasattr(smtp, "noop"):
+                    smtp.noop()
+            finally:
+                smtp.quit()
+            smtp_ok = True
+        except Exception as exc:
+            smtp_error = str(exc)
+
+        imap_tested = bool(channel.imap_host)
+        imap_ok: bool | None = None
+        imap_error: str | None = None
+        if imap_tested:
+            imap_ok = False
+            try:
+                imap = self.imap_factory(channel)
+                try:
+                    imap.select(channel.imap_folder or "INBOX")
+                finally:
+                    try:
+                        imap.close()
+                    except Exception:
+                        pass
+                    imap.logout()
+                imap_ok = True
+            except Exception as exc:
+                imap_error = str(exc)
+
+        overall_ok = smtp_ok and (imap_ok is not False)
+        return {
+            "ok": overall_ok,
+            "smtp": {"ok": smtp_ok, "error": smtp_error},
+            "imap": {"tested": imap_tested, "ok": imap_ok, "error": imap_error},
+        }
+
+    def render_template(
+        self,
+        template_code: str,
+        context: dict[str, Any],
+        *,
+        catalog_id: Any = None,
+        fallback_subject: str = "",
+        fallback_body: str = "",
+    ) -> tuple[str, str]:
+        """Renders an EmailTemplate from DB (catalog-specific first, then global), falling back safely."""
+        tmpl = None
+        if catalog_id is not None:
+            tmpl = self.db.scalar(
+                select(EmailTemplate).where(
+                    EmailTemplate.catalog_id == catalog_id,
+                    EmailTemplate.template_code == template_code,
+                    EmailTemplate.is_active.is_(True),
+                )
+            )
+        if tmpl is None:
+            tmpl = self.db.scalar(
+                select(EmailTemplate).where(
+                    EmailTemplate.catalog_id.is_(None),
+                    EmailTemplate.template_code == template_code,
+                    EmailTemplate.is_active.is_(True),
+                )
+            )
+
+        subject = tmpl.subject_template if tmpl else fallback_subject
+        body = tmpl.body_template if tmpl else fallback_body
+        for key, val in context.items():
+            placeholder = "{{" + str(key) + "}}"
+            sval = "" if val is None else str(val)
+            subject = subject.replace(placeholder, sval)
+            body = body.replace(placeholder, sval)
+        return subject, body
 
     def dispatch_outbox(self) -> dict[str, int]:
         pending = list(

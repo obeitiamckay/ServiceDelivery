@@ -68,6 +68,21 @@ def get_current_user(
     return user
 
 
+def get_optional_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User | None:
+    """Returns the authenticated user if a valid Bearer token is provided, else None."""
+    if credentials is None or not credentials.credentials:
+        return None
+    try:
+        payload = decode_access_token(credentials.credentials)
+        user_id = uuid.UUID(payload["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError):
+        return None
+    return db.scalar(select(User).where(User.id == user_id, User.is_active.is_(True)))
+
+
 def get_user_permissions(
     db: Session, user_id: uuid.UUID, catalog_id: uuid.UUID | None = None
 ) -> set[str]:

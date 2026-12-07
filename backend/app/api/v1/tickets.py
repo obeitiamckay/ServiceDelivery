@@ -18,6 +18,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.services.automation_service import AutomationService
+from app.services.config_audit_service import ConfigAuditService
 from app.services.media_storage import MediaStorageService, MediaTooLargeError
 from app.services.ticket_service import (
     InvalidTicketTransitionError,
@@ -337,14 +338,26 @@ def update_triage_rules(
     catalog_id: uuid.UUID,
     payload: TriageRulesRequest,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("catalog.manage_params")),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
 ) -> dict[str, Any]:
     from app.db.models import ServiceCatalog
 
     cat = db.scalar(select(ServiceCatalog).where(ServiceCatalog.id == catalog_id))
     if cat is None:
         raise HTTPException(status_code=404, detail="Catálogo no encontrado")
+    before = {"required_on_triage": (cat.config or {}).get("required_on_triage", [])}
     cat.config = {**(cat.config or {}), "required_on_triage": payload.required_on_triage}
+    ConfigAuditService(db).record(
+        section="categories_catalog",
+        entity_type="triage_rules",
+        entity_id=cat.id,
+        catalog_id=catalog_id,
+        action="update",
+        actor=current_user,
+        before_value=before,
+        after_value={"required_on_triage": payload.required_on_triage},
+        summary="Reglas de campos obligatorios en triage actualizadas",
+    )
     db.commit()
     return {"catalog_id": str(cat.id), "required_on_triage": payload.required_on_triage}
 
