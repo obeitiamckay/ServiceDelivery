@@ -70,6 +70,8 @@ export function App() {
   const [selectedCatalogId, setSelectedCatalogId] = useState<string>("");
   const [activeView, setActiveView] = useState<ActiveView>("dashboard");
   const [wizardPaused, setWizardPaused] = useState(false);
+  const [sessionChecked, setSessionChecked] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   const refreshData = () => {
     fetch("/api/v1/system/info")
@@ -94,22 +96,71 @@ export function App() {
   };
 
   useEffect(() => {
-    if (!token) return;
-    fetch("/api/v1/health")
-      .then((r) => (r.ok ? r.json() : null))
-      .then(setHealth)
-      .catch(() => null);
-    refreshData();
+    const handleUnauthorized = () => {
+      localStorage.removeItem("sd_token");
+      localStorage.removeItem("sd_user");
+      setToken(null);
+      setCurrentUser(null);
+      setSessionChecked(false);
+      setSessionNotice("Tu sesión expiró. Inicia sesión nuevamente.");
+    };
+    window.addEventListener("sd:unauthorized", handleUnauthorized);
+    return () => window.removeEventListener("sd:unauthorized", handleUnauthorized);
+  }, []);
+
+  useEffect(() => {
+    if (!token) {
+      setSessionChecked(false);
+      return;
+    }
+    let cancelled = false;
+    fetch("/api/v1/auth/me", { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => {
+        if (cancelled) return;
+        if (r.status === 401) {
+          localStorage.removeItem("sd_token");
+          localStorage.removeItem("sd_user");
+          setToken(null);
+          setCurrentUser(null);
+          setSessionNotice("Tu sesión expiró. Inicia sesión nuevamente.");
+          return;
+        }
+        setSessionChecked(true);
+        fetch("/api/v1/health")
+          .then((hr) => (hr.ok ? hr.json() : null))
+          .then(setHealth)
+          .catch(() => null);
+        refreshData();
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSessionChecked(true);
+          refreshData();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [token]);
 
   if (!token) {
     return (
       <AuthGate
+        notice={sessionNotice}
         onAuthenticated={(tok, user) => {
+          setSessionNotice(null);
           setToken(tok);
           setCurrentUser(user);
         }}
       />
+    );
+  }
+
+  if (!sessionChecked) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#FAFAFC] text-sm text-slate-500">
+        Verificando sesión...
+      </div>
     );
   }
 

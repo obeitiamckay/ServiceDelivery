@@ -26,6 +26,13 @@ export async function apiFetch<T>(
   };
 
   const res = await fetch(url, { ...options, headers: mergedHeaders });
+  if (res.status === 401) {
+    localStorage.removeItem("sd_token");
+    localStorage.removeItem("sd_user");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("sd:unauthorized"));
+    }
+  }
   if (!res.ok) {
     let msg = `Error HTTP ${res.status}`;
     let detail: unknown = null;

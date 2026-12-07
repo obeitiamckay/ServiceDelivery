@@ -3,9 +3,10 @@ import { Lock } from "lucide-react";
 
 interface AuthGateProps {
   onAuthenticated: (token: string, user: { upn: string; display_name: string }) => void;
+  notice?: string | null;
 }
 
-export function AuthGate({ onAuthenticated }: AuthGateProps) {
+export function AuthGate({ onAuthenticated, notice }: AuthGateProps) {
   const [hasUsers, setHasUsers] = useState<boolean | null>(null);
   const [upn, setUpn] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -76,13 +77,25 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           </div>
         </div>
 
+        {notice && !error && (
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
+            {notice}
+          </div>
+        )}
+
         {error && (
           <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
             {error}
           </div>
         )}
 
-        <div className="space-y-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+          className="space-y-3"
+        >
           {!hasUsers && (
             <input
               type="text"
@@ -107,9 +120,8 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
             className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
           />
           <button
-            type="button"
+            type="submit"
             disabled={loading}
-            onClick={submit}
             className="gradient-primary mt-2 w-full cursor-pointer rounded-full py-3 text-sm font-semibold text-white"
           >
             {loading
@@ -118,7 +130,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
                 ? "Entrar a ServiceDelivery"
                 : "Crear Admin y Continuar"}
           </button>
-        </div>
+        </form>
       </div>
     </div>
   );
