@@ -76,7 +76,7 @@ def upgrade() -> None:
             "numbering_config",
             postgresql.JSONB(astext_type=sa.Text()),
             nullable=False,
-            server_default=sa.text(f"'{DEFAULT_NUMBERING_JSON}'::jsonb"),
+            server_default=DEFAULT_NUMBERING_JSON,
         ),
     )
     op.add_column(
@@ -85,7 +85,7 @@ def upgrade() -> None:
             "sla_thresholds",
             postgresql.JSONB(astext_type=sa.Text()),
             nullable=False,
-            server_default=sa.text(f"'{DEFAULT_SLA_THRESHOLDS_JSON}'::jsonb"),
+            server_default=DEFAULT_SLA_THRESHOLDS_JSON,
         ),
     )
     op.add_column(
@@ -114,7 +114,7 @@ def upgrade() -> None:
             "approval_config",
             postgresql.JSONB(astext_type=sa.Text()),
             nullable=False,
-            server_default=sa.text(f"'{DEFAULT_APPROVAL_CONFIG_JSON}'::jsonb"),
+            server_default=DEFAULT_APPROVAL_CONFIG_JSON,
         ),
     )
 
