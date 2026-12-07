@@ -346,7 +346,14 @@ def decide_approval_by_email_link(
 
     if decision == "rejected":
         TicketService(db).transition_status(
-            ticket, target_status_code="cancelado", actor=approver, now=now
+            ticket,
+            target_status_code="cancelado",
+            actor=approver,
+            now=now,
+            transition_fields={
+                "cancel_reason": (comment or "").strip() or "Solicitud rechazada por el aprobador"
+            },
+            bypass_graph_rules=True,
         )
 
     db.commit()

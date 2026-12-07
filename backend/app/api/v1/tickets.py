@@ -1,5 +1,6 @@
 import socket
 import uuid
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
@@ -11,9 +12,12 @@ from app.core.security import get_current_user, require_permission
 from app.db.models import (
     LifecycleAuditEvent,
     MediaObject,
+    SystemSetting,
     Ticket,
     TicketAttachment,
     TicketComment,
+    TicketStatus,
+    TicketTransitionLog,
     User,
 )
 from app.db.session import get_db
@@ -23,8 +27,10 @@ from app.services.media_storage import MediaStorageService, MediaTooLargeError
 from app.services.ticket_service import (
     InvalidTicketTransitionError,
     MissingRequiredTriageFieldsError,
+    MissingTransitionFieldsError,
     TechnicianCannotCloseError,
     TicketService,
+    TransitionRoleForbiddenError,
     compute_sla_flag,
 )
 
@@ -47,6 +53,13 @@ class TicketAssignRequest(BaseModel):
 
 class TicketTransitionRequest(BaseModel):
     status_code: str = Field(min_length=2, max_length=64)
+    root_cause: str | None = None
+    solution: str | None = None
+    cancel_reason: str | None = None
+    hold_reason: str | None = None
+    estimated_resume_at: datetime | None = None
+    reopen_reason: str | None = None
+    fields: dict[str, Any] = Field(default_factory=dict)
 
 
 class ResolutionActionRequest(BaseModel):
@@ -82,7 +95,19 @@ def _detect_device_name(request: Request, client_ip: str) -> str:
     return f"PC-{client_ip}"
 
 
-def _serialize_ticket(ticket: Ticket) -> dict[str, Any]:
+def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, Any]:
+    thresholds = None
+    status_cfg = None
+    if db is not None:
+        sys_settings = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
+        if sys_settings:
+            thresholds = sys_settings.sla_thresholds
+        status_cfg = db.scalar(
+            select(TicketStatus).where(
+                TicketStatus.catalog_id == ticket.catalog_id,
+                TicketStatus.code == ticket.status_code,
+            )
+        )
     return {
         "id": str(ticket.id),
         "catalog_id": str(ticket.catalog_id),
@@ -105,12 +130,40 @@ def _serialize_ticket(ticket: Ticket) -> dict[str, Any]:
         "active_handling_seconds": ticket.active_handling_seconds,
         "wait_user_seconds": ticket.wait_user_seconds,
         "wait_vendor_seconds": ticket.wait_vendor_seconds,
-        "sla_flag": compute_sla_flag(ticket),
+        "sla_paused_at": ticket.sla_paused_at.isoformat() if ticket.sla_paused_at else None,
+        "sla_paused_total_seconds": ticket.sla_paused_total_seconds,
+        "sla_flag": compute_sla_flag(ticket, thresholds=thresholds, status_cfg=status_cfg),
+        "root_cause": ticket.root_cause,
+        "solution": ticket.solution,
+        "cancel_reason": ticket.cancel_reason,
+        "hold_reason": ticket.hold_reason,
+        "estimated_resume_at": (
+            ticket.estimated_resume_at.isoformat() if ticket.estimated_resume_at else None
+        ),
+        "reopen_count": ticket.reopen_count,
+        "last_reopen_reason": ticket.last_reopen_reason,
         "excluded_from_stats": ticket.excluded_from_stats,
         "resolution_token": ticket.resolution_token,
         "created_at": ticket.created_at.isoformat(),
         "resolved_at": ticket.resolved_at.isoformat() if ticket.resolved_at else None,
         "closed_at": ticket.closed_at.isoformat() if ticket.closed_at else None,
+    }
+
+
+def _serialize_transition_log(log: TicketTransitionLog) -> dict[str, Any]:
+    return {
+        "id": str(log.id),
+        "from_status_code": log.from_status_code,
+        "to_status_code": log.to_status_code,
+        "transition_label": log.transition_label,
+        "actor_id": str(log.actor_id) if log.actor_id else None,
+        "actor_name": log.actor_name,
+        "actor_upn": log.actor_upn,
+        "captured_fields": log.captured_fields or {},
+        "sla_was_paused": log.sla_was_paused,
+        "elapsed_calendar_seconds": log.elapsed_calendar_seconds,
+        "elapsed_working_seconds": log.elapsed_working_seconds,
+        "occurred_at": log.occurred_at.isoformat(),
     }
 
 
@@ -145,7 +198,7 @@ def list_tickets(
             .order_by(Ticket.created_at.desc())
         )
     )
-    return [_serialize_ticket(t) for t in tickets]
+    return [_serialize_ticket(t, db=db) for t in tickets]
 
 
 @router.post("/catalogs/{catalog_id}/tickets", status_code=status.HTTP_201_CREATED)
@@ -180,7 +233,7 @@ def create_ticket(
 def get_ticket_detail(
     ticket_id: uuid.UUID,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
     if ticket is None:
@@ -194,6 +247,13 @@ def get_ticket_detail(
                 LifecycleAuditEvent.entity_id == str(ticket.id),
             )
             .order_by(LifecycleAuditEvent.occurred_at.asc())
+        )
+    )
+    transition_logs = list(
+        db.scalars(
+            select(TicketTransitionLog)
+            .where(TicketTransitionLog.ticket_id == ticket.id)
+            .order_by(TicketTransitionLog.occurred_at.asc())
         )
     )
     comments = list(
@@ -211,7 +271,11 @@ def get_ticket_detail(
         )
     )
 
-    data = _serialize_ticket(ticket)
+    data = _serialize_ticket(ticket, db=db)
+    data["available_transitions"] = TicketService(db).get_available_transitions(
+        ticket, current_user
+    )
+    data["transition_history"] = [_serialize_transition_log(log) for log in transition_logs]
     data["timeline"] = [
         {
             "id": str(ev.id),
@@ -265,6 +329,37 @@ def assign_ticket(
     return _serialize_ticket(updated)
 
 
+@router.get("/tickets/{ticket_id}/available-transitions")
+def get_ticket_available_transitions(
+    ticket_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    return TicketService(db).get_available_transitions(ticket, current_user)
+
+
+@router.get("/tickets/{ticket_id}/transitions-log")
+def get_ticket_transitions_log(
+    ticket_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    rows = list(
+        db.scalars(
+            select(TicketTransitionLog)
+            .where(TicketTransitionLog.ticket_id == ticket.id)
+            .order_by(TicketTransitionLog.occurred_at.asc())
+        )
+    )
+    return [_serialize_transition_log(r) for r in rows]
+
+
 @router.post("/tickets/{ticket_id}/transition")
 def transition_ticket_status(
     ticket_id: uuid.UUID,
@@ -275,15 +370,41 @@ def transition_ticket_status(
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    transition_fields: dict[str, Any] = dict(payload.fields or {})
+    for key in (
+        "root_cause",
+        "solution",
+        "cancel_reason",
+        "hold_reason",
+        "estimated_resume_at",
+        "reopen_reason",
+    ):
+        val = getattr(payload, key)
+        if val is not None:
+            transition_fields[key] = val
+
     svc = TicketService(db)
     try:
         updated = svc.transition_status(
-            ticket, target_status_code=payload.status_code, actor=current_user
+            ticket,
+            target_status_code=payload.status_code,
+            actor=current_user,
+            transition_fields=transition_fields,
         )
         db.commit()
-    except TechnicianCannotCloseError as exc:
+    except (TechnicianCannotCloseError, TransitionRoleForbiddenError) as exc:
         db.rollback()
         raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except MissingTransitionFieldsError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": str(exc),
+                "missing_fields": exc.missing_fields,
+                "missing_labels": exc.missing_labels,
+            },
+        ) from exc
     except MissingRequiredTriageFieldsError as exc:
         db.rollback()
         raise HTTPException(
@@ -293,7 +414,7 @@ def transition_ticket_status(
     except InvalidTicketTransitionError as exc:
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return _serialize_ticket(updated)
+    return _serialize_ticket(updated, db=db)
 
 
 class TicketTriageRequest(BaseModel):

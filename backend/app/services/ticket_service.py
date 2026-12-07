@@ -3,30 +3,57 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
     CatalogSchedule,
     LifecycleAuditEvent,
+    Role,
     ServiceCatalog,
+    StatusTransition,
     SystemSetting,
     Ticket,
     TicketComment,
     TicketPriority,
     TicketSequence,
     TicketStatus,
+    TicketTransitionLog,
     User,
+    UserCatalogRole,
 )
 from app.services.schedule_calculator import compute_working_seconds
+
+TRANSITION_FIELD_SPECS: dict[str, dict[str, str]] = {
+    "root_cause": {"label": "Causa raíz", "type": "textarea"},
+    "solution": {"label": "Solución aplicada", "type": "textarea"},
+    "cancel_reason": {"label": "Motivo de cancelación", "type": "textarea"},
+    "hold_reason": {"label": "Motivo de espera", "type": "textarea"},
+    "estimated_resume_at": {"label": "Fecha estimada de reanudación", "type": "datetime"},
+    "reopen_reason": {"label": "Motivo de reapertura", "type": "textarea"},
+}
 
 
 class TechnicianCannotCloseError(PermissionError):
     pass
 
 
+class TransitionRoleForbiddenError(PermissionError):
+    pass
+
+
 class InvalidTicketTransitionError(ValueError):
     pass
+
+
+class MissingTransitionFieldsError(ValueError):
+    def __init__(self, missing_fields: list[str], missing_labels: list[str], target_name: str) -> None:
+        self.missing_fields = missing_fields
+        self.missing_labels = missing_labels
+        super().__init__(
+            f"Campos obligatorios faltantes para pasar a '{target_name}': "
+            + ", ".join(missing_labels)
+        )
 
 
 class MissingRequiredTriageFieldsError(ValueError):
@@ -39,16 +66,47 @@ class TicketNotFoundError(LookupError):
     pass
 
 
+def _parse_iso_datetime(raw: Any) -> datetime | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    try:
+        s = str(raw).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError as exc:
+        raise InvalidTicketTransitionError(
+            f"Formato de fecha inválido para 'estimated_resume_at': {raw}"
+        ) from exc
+
+
 def compute_sla_flag(
-    ticket: Ticket, thresholds: dict[str, Any] | None = None
+    ticket: Ticket,
+    thresholds: dict[str, Any] | None = None,
+    *,
+    status_cfg: TicketStatus | None = None,
+    schedule: CatalogSchedule | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     cfg = thresholds or {}
     red_pct = float(cfg.get("red_pct", 100.0))
     orange_pct = float(cfg.get("orange_pct", 75.0))
     yellow_pct = float(cfg.get("yellow_pct", 50.0))
 
+    is_paused = (
+        status_cfg.clock_behavior == "paused"
+        if status_cfg is not None
+        else ticket.sla_paused_at is not None
+    )
+    elapsed_working = ticket.sla_elapsed_working_seconds
+    if status_cfg is not None and status_cfg.clock_behavior == "running" and now is not None:
+        elapsed_working += compute_working_seconds(ticket.last_state_changed_at, now, schedule)
+
     target_seconds = max(1, ticket.sla_target_minutes * 60)
-    pct = round((ticket.sla_elapsed_working_seconds / target_seconds) * 100, 1)
+    pct = round((elapsed_working / target_seconds) * 100, 1)
     if pct >= red_pct:
         flag = "red"
         label = "Vencido"
@@ -61,12 +119,16 @@ def compute_sla_flag(
     else:
         flag = "green"
         label = "En tiempo"
+
     return {
         "percent": pct,
         "flag": flag,
-        "label": label,
+        "label": "En pausa" if is_paused else label,
+        "is_paused": is_paused,
+        "paused_since": ticket.sla_paused_at.isoformat() if ticket.sla_paused_at else None,
+        "paused_total_seconds": ticket.sla_paused_total_seconds,
         "target_minutes": ticket.sla_target_minutes,
-        "elapsed_working_seconds": ticket.sla_elapsed_working_seconds,
+        "elapsed_working_seconds": elapsed_working,
     }
 
 
@@ -110,6 +172,143 @@ class TicketService:
             )
         )
 
+    def _get_actor_role_codes(self, ticket: Ticket, actor: User) -> set[str]:
+        stmt = (
+            select(Role.code)
+            .join(UserCatalogRole, UserCatalogRole.role_id == Role.id)
+            .where(
+                UserCatalogRole.user_id == actor.id,
+                (UserCatalogRole.catalog_id == ticket.catalog_id)
+                | (UserCatalogRole.catalog_id.is_(None)),
+            )
+        )
+        codes = set(self.db.scalars(stmt))
+        if actor.id == ticket.requester_id:
+            codes.add("end_user")
+        return codes
+
+    def _catalog_has_transition_graph(self, catalog_id: uuid.UUID) -> bool:
+        count = (
+            self.db.scalar(
+                select(func.count())
+                .select_from(StatusTransition)
+                .where(
+                    StatusTransition.catalog_id == catalog_id,
+                    StatusTransition.is_active.is_(True),
+                )
+            )
+            or 0
+        )
+        return count > 0
+
+    def get_available_transitions(self, ticket: Ticket, actor: User) -> list[dict[str, Any]]:
+        statuses = {
+            s.code: s
+            for s in self.db.scalars(
+                select(TicketStatus)
+                .where(
+                    TicketStatus.catalog_id == ticket.catalog_id,
+                    TicketStatus.is_active.is_(True),
+                )
+                .order_by(TicketStatus.sort_order.asc())
+            )
+        }
+        prev_status = statuses.get(ticket.status_code)
+        actor_roles = self._get_actor_role_codes(ticket, actor)
+
+        if self._catalog_has_transition_graph(ticket.catalog_id):
+            outgoing = list(
+                self.db.scalars(
+                    select(StatusTransition)
+                    .where(
+                        StatusTransition.catalog_id == ticket.catalog_id,
+                        StatusTransition.from_status_code == ticket.status_code,
+                        StatusTransition.is_active.is_(True),
+                    )
+                    .order_by(StatusTransition.sort_order.asc())
+                )
+            )
+            result: list[dict[str, Any]] = []
+            for tr in outgoing:
+                target = statuses.get(tr.to_status_code)
+                if target is None:
+                    continue
+                if tr.allowed_role_codes:
+                    if "admin_global" not in actor_roles and not (
+                        actor_roles & set(tr.allowed_role_codes)
+                    ):
+                        continue
+                # Respect end-user close rule for direct transitions
+                if (
+                    tr.to_status_code == "cerrado"
+                    and prev_status
+                    and prev_status.require_end_user_close
+                    and actor.id != ticket.requester_id
+                ):
+                    continue
+                req_keys = list(tr.required_fields or [])
+                if (target.is_reopen_status or target.code == "reabierto") and "reopen_reason" not in req_keys:
+                    req_keys.append("reopen_reason")
+                result.append(
+                    {
+                        "id": str(tr.id),
+                        "from_status_code": tr.from_status_code,
+                        "to_status_code": tr.to_status_code,
+                        "to_status_name": target.name,
+                        "to_status_color": target.color,
+                        "to_clock_behavior": target.clock_behavior,
+                        "label": tr.label,
+                        "allowed_role_codes": tr.allowed_role_codes or [],
+                        "required_fields": [
+                            {
+                                "key": k,
+                                "label": TRANSITION_FIELD_SPECS.get(k, {}).get("label", k),
+                                "type": TRANSITION_FIELD_SPECS.get(k, {}).get("type", "text"),
+                            }
+                            for k in req_keys
+                        ],
+                    }
+                )
+            return result
+
+        # Fallback when catalog has no configured transition graph yet
+        if prev_status and prev_status.is_terminal:
+            targets = [s for s in statuses.values() if s.is_reopen_status or s.code == "reabierto"]
+        else:
+            targets = [s for s in statuses.values() if s.code != ticket.status_code]
+
+        fallback_result: list[dict[str, Any]] = []
+        for target in targets:
+            if (
+                target.code == "cerrado"
+                and prev_status
+                and prev_status.require_end_user_close
+                and actor.id != ticket.requester_id
+            ):
+                continue
+            req_keys = ["reopen_reason"] if (target.is_reopen_status or target.code == "reabierto") else []
+            fallback_result.append(
+                {
+                    "id": None,
+                    "from_status_code": ticket.status_code,
+                    "to_status_code": target.code,
+                    "to_status_name": target.name,
+                    "to_status_color": target.color,
+                    "to_clock_behavior": target.clock_behavior,
+                    "label": f"Pasar a {target.name}",
+                    "allowed_role_codes": [],
+                    "required_fields": [
+                        {
+                            "key": k,
+                            "label": TRANSITION_FIELD_SPECS.get(k, {}).get("label", k),
+                            "type": TRANSITION_FIELD_SPECS.get(k, {}).get("type", "text"),
+                        }
+                        for k in req_keys
+                    ],
+                }
+            )
+        return fallback_result
+
     def _accumulate_elapsed(
         self, ticket: Ticket, now: datetime
     ) -> tuple[int, int, TicketStatus | None]:
@@ -130,6 +329,9 @@ class TicketService:
 
         if prev_status and prev_status.clock_behavior == "running":
             ticket.sla_elapsed_working_seconds += work_sec
+        elif prev_status and prev_status.clock_behavior == "paused":
+            # Real SLA pause: working time is recorded in pause accumulator, never in SLA elapsed
+            ticket.sla_paused_total_seconds += work_sec
 
         return cal_sec, work_sec, prev_status
 
@@ -200,7 +402,7 @@ class TicketService:
                 actor_name=requester.display_name,
                 new_state={
                     "ticket_number": ticket.ticket_number,
-                    "status_code": "nuevo",
+                    "status_code": initial_status_code,
                     "priority_code": priority_code,
                     "client_ip": client_ip,
                     "device_name": device_name,
@@ -229,6 +431,23 @@ class TicketService:
         ticket.assignee_id = assignee_id
         if ticket.status_code == "nuevo":
             ticket.status_code = "en_progreso"
+            self.db.add(
+                TicketTransitionLog(
+                    ticket_id=ticket.id,
+                    catalog_id=ticket.catalog_id,
+                    from_status_code=prev_status,
+                    to_status_code="en_progreso",
+                    transition_label="Asignación automática a En Progreso",
+                    actor_id=actor.id,
+                    actor_name=actor.display_name,
+                    actor_upn=actor.upn,
+                    captured_fields={"assignee_id": str(assignee_id)},
+                    sla_was_paused=False,
+                    elapsed_calendar_seconds=cal_sec,
+                    elapsed_working_seconds=work_sec,
+                    occurred_at=ts,
+                )
+            )
         ticket.last_state_changed_at = ts
         ticket.updated_at = ts
 
@@ -371,18 +590,21 @@ class TicketService:
         actor: User,
         now: datetime | None = None,
         allow_end_user_close: bool = False,
+        transition_fields: dict[str, Any] | None = None,
+        bypass_graph_rules: bool = False,
     ) -> Ticket:
         ts = now or datetime.now(timezone.utc)
         target_status = self._get_status(ticket.catalog_id, target_status_code)
-        if target_status is None:
-            raise InvalidTicketTransitionError(f"Estado '{target_status_code}' no existe")
+        if target_status is None or not target_status.is_active:
+            raise InvalidTicketTransitionError(f"Estado '{target_status_code}' no existe o está inactivo")
 
         prev_status_code = ticket.status_code
         prev_status = self._get_status(ticket.catalog_id, prev_status_code)
 
-        # Enforce parameterizable required triage fields when moving into active work/resolution
-        if target_status_code in ("en_progreso", "resuelto"):
-            self._validate_required_triage_fields(ticket)
+        if prev_status_code == target_status_code:
+            raise InvalidTicketTransitionError(
+                f"El ticket ya se encuentra en el estado '{target_status.name}'."
+            )
 
         # Strict rule: technician cannot close a ticket when status requires end-user close
         if (
@@ -396,10 +618,123 @@ class TicketService:
                 "el usuario final debe aprobar y cerrar desde su enlace o esperar auto-cierre (48h)."
             )
 
+        # Enforce configurable transition graph (Phase 1)
+        transition_cfg: StatusTransition | None = None
+        required_fields: list[str] = []
+        has_graph = self._catalog_has_transition_graph(ticket.catalog_id)
+
+        if has_graph and not bypass_graph_rules:
+            transition_cfg = self.db.scalar(
+                select(StatusTransition).where(
+                    StatusTransition.catalog_id == ticket.catalog_id,
+                    StatusTransition.from_status_code == prev_status_code,
+                    StatusTransition.to_status_code == target_status_code,
+                    StatusTransition.is_active.is_(True),
+                )
+            )
+            if transition_cfg is None:
+                allowed_outgoing = list(
+                    self.db.scalars(
+                        select(StatusTransition.to_status_code).where(
+                            StatusTransition.catalog_id == ticket.catalog_id,
+                            StatusTransition.from_status_code == prev_status_code,
+                            StatusTransition.is_active.is_(True),
+                        )
+                    )
+                )
+                prev_label = prev_status.name if prev_status else prev_status_code
+                allowed_str = ", ".join(allowed_outgoing) if allowed_outgoing else "ninguna"
+                raise InvalidTicketTransitionError(
+                    f"Transición no permitida de '{prev_label}' ({prev_status_code}) a "
+                    f"'{target_status.name}' ({target_status_code}). "
+                    f"Destinos permitidos desde '{prev_label}': {allowed_str}."
+                )
+
+            if transition_cfg.allowed_role_codes:
+                actor_roles = self._get_actor_role_codes(ticket, actor)
+                if "admin_global" not in actor_roles and not (
+                    actor_roles & set(transition_cfg.allowed_role_codes)
+                ):
+                    raise TransitionRoleForbiddenError(
+                        f"Tu rol no tiene permiso para ejecutar '{transition_cfg.label}' "
+                        f"(roles permitidos: {', '.join(transition_cfg.allowed_role_codes)})."
+                    )
+
+            required_fields = list(transition_cfg.required_fields or [])
+        elif not bypass_graph_rules and prev_status and prev_status.is_terminal:
+            if not (target_status.is_reopen_status or target_status_code == "reabierto"):
+                raise InvalidTicketTransitionError(
+                    f"No se puede cambiar desde el estado terminal '{prev_status.name}' "
+                    f"a '{target_status.name}'."
+                )
+
+        is_reopen = bool(target_status.is_reopen_status or target_status_code == "reabierto")
+        if is_reopen and not bypass_graph_rules and "reopen_reason" not in required_fields:
+            required_fields.append("reopen_reason")
+
+        # Validate required fields for this transition
+        provided = dict(transition_fields or {})
+        if required_fields and not bypass_graph_rules:
+            missing_keys: list[str] = []
+            missing_labels: list[str] = []
+            for key in required_fields:
+                val = provided.get(key)
+                if val is None or (isinstance(val, str) and not val.strip()):
+                    missing_keys.append(key)
+                    missing_labels.append(TRANSITION_FIELD_SPECS.get(key, {}).get("label", key))
+            if missing_keys:
+                raise MissingTransitionFieldsError(missing_keys, missing_labels, target_status.name)
+
+        # Enforce parameterizable required triage fields when moving into active work/resolution
+        if target_status_code in ("en_progreso", "resuelto") and not bypass_graph_rules:
+            self._validate_required_triage_fields(ticket)
+
+        # Parse & normalize captured fields before mutating ticket
+        captured: dict[str, Any] = {}
+        if "root_cause" in provided and provided["root_cause"]:
+            ticket.root_cause = str(provided["root_cause"]).strip()
+            captured["root_cause"] = ticket.root_cause
+        if "solution" in provided and provided["solution"]:
+            ticket.solution = str(provided["solution"]).strip()
+            captured["solution"] = ticket.solution
+        if "cancel_reason" in provided and provided["cancel_reason"]:
+            ticket.cancel_reason = str(provided["cancel_reason"]).strip()
+            captured["cancel_reason"] = ticket.cancel_reason
+        if "hold_reason" in provided and provided["hold_reason"]:
+            ticket.hold_reason = str(provided["hold_reason"]).strip()
+            captured["hold_reason"] = ticket.hold_reason
+        if "estimated_resume_at" in provided and provided["estimated_resume_at"] is not None:
+            parsed_eta = _parse_iso_datetime(provided["estimated_resume_at"])
+            ticket.estimated_resume_at = parsed_eta
+            if parsed_eta is not None:
+                captured["estimated_resume_at"] = parsed_eta.isoformat()
+        if "reopen_reason" in provided and provided["reopen_reason"]:
+            captured["reopen_reason"] = str(provided["reopen_reason"]).strip()
+
+        extra_custom = {
+            k: v
+            for k, v in provided.items()
+            if k not in TRANSITION_FIELD_SPECS and v is not None and v != ""
+        }
+        if extra_custom:
+            ticket.custom_fields = {**(ticket.custom_fields or {}), **extra_custom}
+            captured.update(extra_custom)
+
+        # Accumulate elapsed times & handle real SLA pause
+        sla_was_paused = bool(prev_status and prev_status.clock_behavior == "paused")
         cal_sec, work_sec, _ = self._accumulate_elapsed(ticket, ts)
+
         ticket.status_code = target_status_code
         ticket.last_state_changed_at = ts
         ticket.updated_at = ts
+
+        if target_status.clock_behavior == "paused":
+            ticket.sla_paused_at = ts
+        else:
+            ticket.sla_paused_at = None
+            if sla_was_paused:
+                ticket.hold_reason = None
+                ticket.estimated_resume_at = None
 
         if target_status_code == "resuelto":
             ticket.resolved_at = ts
@@ -407,19 +742,51 @@ class TicketService:
             ticket.closed_at = ts
         elif target_status_code == "cancelado":
             ticket.excluded_from_stats = True
+        elif is_reopen:
+            ticket.reopen_count += 1
+            ticket.last_reopen_reason = captured.get("reopen_reason") or ticket.last_reopen_reason
+            ticket.resolved_at = None
+            ticket.closed_at = None
+            ticket.excluded_from_stats = False
 
+        # Record structured transition audit log (Phase 1)
+        self.db.add(
+            TicketTransitionLog(
+                ticket_id=ticket.id,
+                catalog_id=ticket.catalog_id,
+                from_status_code=prev_status_code,
+                to_status_code=target_status_code,
+                transition_label=transition_cfg.label if transition_cfg else target_status.name,
+                actor_id=actor.id,
+                actor_name=actor.display_name,
+                actor_upn=actor.upn,
+                captured_fields=captured,
+                sla_was_paused=sla_was_paused,
+                elapsed_calendar_seconds=cal_sec,
+                elapsed_working_seconds=work_sec,
+                occurred_at=ts,
+            )
+        )
+
+        # Record lifecycle timeline audit event
         self.db.add(
             LifecycleAuditEvent(
                 catalog_id=ticket.catalog_id,
                 entity_type="ticket",
                 entity_id=str(ticket.id),
-                event_type="ticket.status_changed",
+                event_type="ticket.reopened" if is_reopen else "ticket.status_changed",
                 actor_id=str(actor.id),
                 actor_name=actor.display_name,
-                previous_state={"status_code": prev_status_code},
+                previous_state={
+                    "status_code": prev_status_code,
+                    "sla_paused": sla_was_paused,
+                },
                 new_state={
                     "status_code": target_status_code,
                     "excluded_from_stats": ticket.excluded_from_stats,
+                    "sla_paused": target_status.clock_behavior == "paused",
+                    "reopen_count": ticket.reopen_count,
+                    "captured_fields": captured,
                 },
                 elapsed_calendar_seconds=cal_sec,
                 elapsed_working_seconds=work_sec,
@@ -468,12 +835,32 @@ class TicketService:
                 allow_end_user_close=True,
             )
         if action == "reject_not_resolved":
-            updated = self.transition_status(
-                ticket,
-                target_status_code="en_progreso",
-                actor=actor,
-                now=ts,
+            reopen_status = self.db.scalar(
+                select(TicketStatus).where(
+                    TicketStatus.catalog_id == ticket.catalog_id,
+                    TicketStatus.is_active.is_(True),
+                    (TicketStatus.is_reopen_status.is_(True)) | (TicketStatus.code == "reabierto"),
+                )
             )
+            if reopen_status is not None:
+                updated = self.transition_status(
+                    ticket,
+                    target_status_code=reopen_status.code,
+                    actor=actor,
+                    now=ts,
+                    transition_fields={
+                        "reopen_reason": (comment_body or "").strip()
+                        or "Solución rechazada por el usuario solicitante"
+                    },
+                )
+            else:
+                updated = self.transition_status(
+                    ticket,
+                    target_status_code="en_progreso",
+                    actor=actor,
+                    now=ts,
+                    bypass_graph_rules=True,
+                )
             self.db.add(
                 LifecycleAuditEvent(
                     catalog_id=ticket.catalog_id,

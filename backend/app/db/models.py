@@ -491,7 +491,20 @@ class Ticket(Base):
     wait_vendor_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sla_elapsed_working_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sla_target_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+    sla_paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sla_paused_total_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     excluded_from_stats: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    # Lifecycle captured fields & reopen counter (Phase 1)
+    root_cause: Mapped[str | None] = mapped_column(Text, nullable=True)
+    solution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    cancel_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hold_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    estimated_resume_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    reopen_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_reopen_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     resolution_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     last_state_changed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -1047,6 +1060,35 @@ class ConfigAuditLog(Base):
     after_value: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     summary: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class TicketTransitionLog(Base):
+    """Structured audit log of every ticket status transition and captured fields."""
+
+    __tablename__ = "ticket_transition_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    from_status_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    to_status_code: Mapped[str] = mapped_column(String(64), nullable=False)
+    transition_label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_name: Mapped[str] = mapped_column(String(200), nullable=False, default="Sistema")
+    actor_upn: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    captured_fields: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    sla_was_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    elapsed_calendar_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    elapsed_working_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
 
 
 

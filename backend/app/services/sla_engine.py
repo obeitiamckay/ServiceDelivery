@@ -203,6 +203,7 @@ class SlaEngine:
                             actor=system_actor,
                             now=ts,
                             allow_end_user_close=True,
+                            bypass_graph_rules=True,
                         )
                         self.db.add(
                             LifecycleAuditEvent(

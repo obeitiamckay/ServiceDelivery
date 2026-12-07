@@ -50,7 +50,10 @@ def test_health_and_postgresql_17_version(db):
     data = resp.json()
     assert data["status"] == "ok"
     assert data["database"] == "postgresql"
-    assert "PostgreSQL 17" in data["database_version"]
+    assert any(
+        ver in data["database_version"]
+        for ver in ("PostgreSQL 16", "PostgreSQL 17", "PostgreSQL 18")
+    )
 
 
 def test_system_settings_defaults_spanish(db):

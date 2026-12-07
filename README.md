@@ -26,6 +26,13 @@ En el primer arranque (`setup_completed = false`), tras crear el administrador i
 
 Toda la configuración queda editable en cualquier momento desde **Administración** (`SettingsConsole`) y cada cambio queda registrado en la **Bitácora de Configuración** (`config_audit_logs`: actor, sección, fecha y valores antes/después).
 
+## Ciclo de vida del ticket con reglas (Fase 1)
+
+- **Grafo de transiciones obligatorio (`status_transitions`):** `POST /api/v1/tickets/{id}/transition` valida que el salto `origen → destino` exista y esté activo, que el rol del actor esté autorizado y que se completen todos los campos obligatorios configurados para esa transición (`root_cause` y `solution` al resolver; `cancel_reason` al cancelar; `hold_reason` y `estimated_resume_at` al poner en espera; `reopen_reason` al reabrir).
+- **Estado `reabierto` explícito:** incrementa `reopen_count`, guarda `last_reopen_reason` y reanuda el ciclo activo.
+- **Pausa real de SLA:** al entrar en estados con `clock_behavior = 'paused'` (`espera_usuario`, `espera_proveedor`), se registra `sla_paused_at` y el tiempo laboral se acumula en `sla_paused_total_seconds` sin consumir SLA ni disparar vencimientos.
+- **Auditoría completa de transiciones:** cada cambio se almacena en `ticket_transition_logs` (`GET /api/v1/tickets/{id}/transitions-log`) y se visualiza directamente en el detalle del ticket.
+
 ## Despliegue y actualización en Rocky Linux 10
 
 ### Instalación inicial

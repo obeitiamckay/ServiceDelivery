@@ -1,11 +1,56 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock, Flag, Plus, RotateCcw, Upload } from "lucide-react";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Flag,
+  History,
+  PauseCircle,
+  Plus,
+  RotateCcw,
+  Upload,
+} from "lucide-react";
+import { apiFetch } from "../lib/api";
 
 interface SlaFlag {
   percent: number;
   flag: "green" | "yellow" | "orange" | "red";
   label: string;
+  is_paused?: boolean;
+  paused_since?: string | null;
+  paused_total_seconds?: number;
   target_minutes?: number;
+  elapsed_working_seconds?: number;
+}
+
+interface RequiredFieldSpec {
+  key: string;
+  label: string;
+  type: string;
+}
+
+interface AvailableTransition {
+  id: string | null;
+  from_status_code: string;
+  to_status_code: string;
+  to_status_name: string;
+  to_status_color: string;
+  to_clock_behavior: string;
+  label: string;
+  required_fields: RequiredFieldSpec[];
+}
+
+interface TransitionLogItem {
+  id: string;
+  from_status_code: string;
+  to_status_code: string;
+  transition_label: string | null;
+  actor_name: string;
+  actor_upn: string | null;
+  captured_fields: Record<string, string>;
+  sla_was_paused: boolean;
+  elapsed_working_seconds: number;
+  occurred_at: string;
 }
 
 interface TicketItem {
@@ -19,13 +64,35 @@ interface TicketItem {
   impact?: "alto" | "medio" | "bajo" | null;
   urgency?: "critica" | "moderada" | "nula" | null;
   category_id?: string | null;
+  assignee_id?: string | null;
   client_ip: string | null;
   device_name: string | null;
   time_to_assign_seconds: number;
   active_handling_seconds: number;
   wait_user_seconds: number;
   wait_vendor_seconds: number;
+  sla_paused_at?: string | null;
+  sla_paused_total_seconds?: number;
+  root_cause?: string | null;
+  solution?: string | null;
+  cancel_reason?: string | null;
+  hold_reason?: string | null;
+  estimated_resume_at?: string | null;
+  reopen_count?: number;
+  last_reopen_reason?: string | null;
   sla_flag: SlaFlag;
+}
+
+interface TicketDetail extends TicketItem {
+  comments?: Array<{
+    id: string;
+    author_id: string;
+    body: string;
+    is_internal: boolean;
+    created_at: string;
+  }>;
+  available_transitions?: AvailableTransition[];
+  transition_history?: TransitionLogItem[];
 }
 
 const FLAG_STYLES: Record<SlaFlag["flag"], string> = {
@@ -42,22 +109,39 @@ const PRIORITY_STYLES: Record<string, string> = {
   baja: "bg-slate-100 text-slate-700",
 };
 
-export function TicketBoard({ catalogId, token }: { catalogId: string; token?: string }) {
+const FIELD_LABELS: Record<string, string> = {
+  root_cause: "Causa raíz",
+  solution: "Solución",
+  cancel_reason: "Motivo cancelación",
+  hold_reason: "Motivo espera",
+  estimated_resume_at: "Reanudación estimada",
+  reopen_reason: "Motivo reapertura",
+  assignee_id: "Agente asignado",
+};
+
+export function TicketBoard({ catalogId, token = "" }: { catalogId: string; token?: string }) {
   const [tickets, setTickets] = useState<TicketItem[]>([]);
   const [selected, setSelected] = useState<TicketItem | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
-  // Engineer triage, assignment, status & comments state
   const [categories, setCategories] = useState<
     Array<{ id: string; name: string; parent_id: string | null }>
   >([]);
   const [users, setUsers] = useState<Array<{ id: string; upn: string; display_name: string }>>([]);
-  const [statuses, setStatuses] = useState<Array<{ code: string; name: string }>>([]);
+  const [statuses, setStatuses] = useState<Array<{ code: string; name: string; color?: string }>>([]);
   const [comments, setComments] = useState<
     Array<{ id: string; author_id: string; body: string; is_internal: boolean; created_at: string }>
   >([]);
+  const [availableTransitions, setAvailableTransitions] = useState<AvailableTransition[]>([]);
+  const [transitionHistory, setTransitionHistory] = useState<TransitionLogItem[]>([]);
+
+  // Active transition form modal/drawer
+  const [pendingTransition, setPendingTransition] = useState<AvailableTransition | null>(null);
+  const [transitionValues, setTransitionValues] = useState<Record<string, string>>({});
+  const [transitionError, setTransitionError] = useState<string | null>(null);
+  const [transitionBusy, setTransitionBusy] = useState(false);
+
   const [assigneeId, setAssigneeId] = useState("");
-  const [nextStatusCode, setNextStatusCode] = useState("");
   const [commentBody, setCommentBody] = useState("");
   const [commentInternal, setCommentInternal] = useState(false);
 
@@ -72,24 +156,23 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
   const [description, setDescription] = useState("");
   const [file, setFile] = useState<File | null>(null);
 
-  const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const statusNameMap = new Map(statuses.map((s) => [s.code, s.name]));
 
   const loadTicketDetail = (ticketId: string) => {
-    fetch(`/api/v1/tickets/${ticketId}`, { headers })
-      .then((r) => (r.ok ? r.json() : null))
+    apiFetch<TicketDetail>(`/api/v1/tickets/${ticketId}`, token)
       .then((detail) => {
-        if (detail) {
-          setAssigneeId(detail.assignee_id ?? "");
-          setNextStatusCode(detail.status_code ?? "");
-          setComments(detail.comments ?? []);
-        }
-      });
+        setSelected(detail);
+        setAssigneeId(detail.assignee_id ?? "");
+        setComments(detail.comments ?? []);
+        setAvailableTransitions(detail.available_transitions ?? []);
+        setTransitionHistory(detail.transition_history ?? []);
+      })
+      .catch(() => null);
   };
 
   const loadTickets = () => {
-    fetch(`/api/v1/catalogs/${catalogId}/tickets`, { headers })
-      .then((r) => (r.ok ? r.json() : []))
-      .then((rows: TicketItem[]) => {
+    apiFetch<TicketItem[]>(`/api/v1/catalogs/${catalogId}/tickets`, token)
+      .then((rows) => {
         setTickets(rows);
         if (selected) {
           const updated = rows.find((r) => r.id === selected.id);
@@ -97,130 +180,187 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
         } else if (rows.length > 0) {
           setSelected(rows[0]);
         }
-      });
+      })
+      .catch(() => null);
   };
 
   useEffect(() => {
     loadTickets();
-    fetch(`/api/v1/catalogs/${catalogId}/categories`, { headers })
-      .then((r) => (r.ok ? r.json() : []))
-      .then(setCategories);
-    fetch(`/api/v1/catalogs/${catalogId}/statuses`, { headers })
-      .then((r) => (r.ok ? r.json() : []))
-      .then(setStatuses);
-    fetch("/api/v1/rbac/users", { headers })
-      .then((r) => (r.ok ? r.json() : []))
-      .then(setUsers);
-  }, [catalogId]);
+    apiFetch<Array<{ id: string; name: string; parent_id: string | null }>>(
+      `/api/v1/catalogs/${catalogId}/categories`,
+      token
+    )
+      .then(setCategories)
+      .catch(() => null);
+    apiFetch<Array<{ code: string; name: string; color?: string }>>(
+      `/api/v1/catalogs/${catalogId}/statuses`,
+      token
+    )
+      .then(setStatuses)
+      .catch(() => null);
+    apiFetch<Array<{ id: string; upn: string; display_name: string }>>("/api/v1/rbac/users", token)
+      .then(setUsers)
+      .catch(() => null);
+  }, [catalogId, token]);
 
   useEffect(() => {
     if (selected) {
       setTriageCategoryId(selected.category_id ?? "");
       setTriageImpact(selected.impact ?? "medio");
       setTriageUrgency(selected.urgency ?? "moderada");
-      setNextStatusCode(selected.status_code);
       setTriageMsg(null);
+      setPendingTransition(null);
+      setTransitionValues({});
+      setTransitionError(null);
       loadTicketDetail(selected.id);
     }
   }, [selected?.id]);
 
   const handleCreate = async () => {
     if (!title.trim() || !description.trim()) return;
-    const res = await fetch(`/api/v1/catalogs/${catalogId}/tickets`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({
-        ticket_type: ticketType,
-        title: title.trim(),
-        description: description.trim(),
-      }),
-    });
-    if (!res.ok) return;
-    const created: TicketItem = await res.json();
-    if (file) {
-      const form = new FormData();
-      form.append("file", file);
-      await fetch(`/api/v1/tickets/${created.id}/attachments`, {
+    try {
+      const created = await apiFetch<TicketItem>(`/api/v1/catalogs/${catalogId}/tickets`, token, {
         method: "POST",
-        headers,
-        body: form,
+        body: JSON.stringify({
+          ticket_type: ticketType,
+          title: title.trim(),
+          description: description.trim(),
+        }),
       });
+      if (file) {
+        const form = new FormData();
+        form.append("file", file);
+        await apiFetch(`/api/v1/tickets/${created.id}/attachments`, token, {
+          method: "POST",
+          body: form,
+        });
+      }
+      setTitle("");
+      setDescription("");
+      setFile(null);
+      setShowCreate(false);
+      loadTickets();
+    } catch (e) {
+      setTriageMsg(e instanceof Error ? e.message : "Error creando ticket");
     }
-    setTitle("");
-    setDescription("");
-    setFile(null);
-    setShowCreate(false);
-    loadTickets();
   };
 
   const handleResolution = async (action: "approve_close" | "reject_not_resolved") => {
     if (!selected) return;
-    await fetch(`/api/v1/tickets/${selected.id}/resolution-action`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({ action }),
-    });
-    loadTickets();
+    setTransitionError(null);
+    let comment: string | null = null;
+    if (action === "reject_not_resolved") {
+      const reason = window.prompt("Indica el motivo por el cual el ticket no quedó resuelto:");
+      if (!reason || !reason.trim()) return;
+      comment = reason.trim();
+    }
+    try {
+      await apiFetch(`/api/v1/tickets/${selected.id}/resolution-action`, token, {
+        method: "POST",
+        body: JSON.stringify({ action, comment }),
+      });
+      loadTickets();
+      loadTicketDetail(selected.id);
+    } catch (e) {
+      setTransitionError(e instanceof Error ? e.message : "No se pudo ejecutar la acción");
+    }
   };
 
   const handleAssign = async () => {
     if (!selected || !assigneeId) return;
-    const res = await fetch(`/api/v1/tickets/${selected.id}/assign`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({ assignee_id: assigneeId }),
-    });
-    if (res.ok) {
+    try {
+      await apiFetch(`/api/v1/tickets/${selected.id}/assign`, token, {
+        method: "POST",
+        body: JSON.stringify({ assignee_id: assigneeId }),
+      });
       setTriageMsg("Ticket asignado al ingeniero.");
       loadTickets();
       loadTicketDetail(selected.id);
+    } catch (e) {
+      setTriageMsg(e instanceof Error ? e.message : "Error al asignar ticket");
     }
   };
 
-  const handleStatusTransition = async () => {
-    if (!selected || !nextStatusCode) return;
-    const res = await fetch(`/api/v1/tickets/${selected.id}/transition`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({ status_code: nextStatusCode }),
-    });
-    if (res.ok) {
-      setTriageMsg(`Estado actualizado a: ${nextStatusCode}`);
+  const executeTransition = async (tr: AvailableTransition, values: Record<string, string>) => {
+    if (!selected) return;
+    setTransitionBusy(true);
+    setTransitionError(null);
+    try {
+      const body: Record<string, unknown> = { status_code: tr.to_status_code };
+      const extraFields: Record<string, string> = {};
+      for (const f of tr.required_fields) {
+        const raw = (values[f.key] || "").trim();
+        if (!raw) {
+          setTransitionError(`El campo '${f.label}' es obligatorio.`);
+          setTransitionBusy(false);
+          return;
+        }
+        if (f.key === "estimated_resume_at") {
+          body[f.key] = new Date(raw).toISOString();
+        } else if (
+          ["root_cause", "solution", "cancel_reason", "hold_reason", "reopen_reason"].includes(f.key)
+        ) {
+          body[f.key] = raw;
+        } else {
+          extraFields[f.key] = raw;
+        }
+      }
+      if (Object.keys(extraFields).length > 0) {
+        body.fields = extraFields;
+      }
+
+      await apiFetch<TicketItem>(`/api/v1/tickets/${selected.id}/transition`, token, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      setPendingTransition(null);
+      setTransitionValues({});
+      setTriageMsg(`Transición aplicada: ${tr.label} (${tr.to_status_name}).`);
       loadTickets();
       loadTicketDetail(selected.id);
+    } catch (e) {
+      setTransitionError(e instanceof Error ? e.message : "Transición no permitida.");
+    } finally {
+      setTransitionBusy(false);
+    }
+  };
+
+  const handleTransitionClick = (tr: AvailableTransition) => {
+    setTransitionError(null);
+    if (tr.required_fields.length > 0) {
+      setPendingTransition(tr);
+      setTransitionValues({});
     } else {
-      const err = await res.json().catch(() => null);
-      setTriageMsg(err?.detail ?? "No se pudo cambiar el estado.");
+      executeTransition(tr, {});
     }
   };
 
   const handleAddComment = async () => {
     if (!selected || !commentBody.trim()) return;
-    const res = await fetch(`/api/v1/tickets/${selected.id}/comments`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({ body: commentBody.trim(), is_internal: commentInternal }),
-    });
-    if (res.ok) {
+    try {
+      await apiFetch(`/api/v1/tickets/${selected.id}/comments`, token, {
+        method: "POST",
+        body: JSON.stringify({ body: commentBody.trim(), is_internal: commentInternal }),
+      });
       setCommentBody("");
       loadTicketDetail(selected.id);
+    } catch (e) {
+      setTransitionError(e instanceof Error ? e.message : "No se pudo agregar el comentario");
     }
   };
 
   const handleTriageUpdate = async () => {
     if (!selected) return;
     setTriageMsg(null);
-    const res = await fetch(`/api/v1/tickets/${selected.id}/triage`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify({
-        category_id: triageCategoryId || null,
-        impact: triageImpact,
-        urgency: triageUrgency,
-      }),
-    });
-    if (res.ok) {
-      const updated: TicketItem = await res.json();
+    try {
+      const updated = await apiFetch<TicketItem>(`/api/v1/tickets/${selected.id}/triage`, token, {
+        method: "PATCH",
+        body: JSON.stringify({
+          category_id: triageCategoryId || null,
+          impact: triageImpact,
+          urgency: triageUrgency,
+        }),
+      });
       setSelected(updated);
       setTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
       setTriageMsg(
@@ -228,13 +368,15 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
           updated.sla_flag.target_minutes ?? "-"
         } min.`
       );
+    } catch (e) {
+      setTriageMsg(e instanceof Error ? e.message : "Error actualizando triage");
     }
   };
 
   return (
     <div className="space-y-5">
       <div className="flex items-center justify-between">
-        <h2 className="text-lg font-semibold text-slate-900">Cola de Tickets y Cronometraje</h2>
+        <h2 className="text-lg font-semibold text-slate-900">Cola de Tickets y Ciclo de Vida</h2>
         <button
           type="button"
           onClick={() => setShowCreate(!showCreate)}
@@ -246,14 +388,14 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
       </div>
 
       {showCreate && (
-        <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs space-y-4">
+        <div className="space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
           <div className="flex gap-2">
             {(["incidente", "solicitud"] as const).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setTicketType(t)}
-                className={`rounded-full px-4 py-1.5 text-xs font-semibold ${
+                className={`cursor-pointer rounded-full px-4 py-1.5 text-xs font-semibold ${
                   ticketType === t
                     ? "gradient-primary text-white"
                     : "border border-slate-200 text-slate-600"
@@ -290,7 +432,7 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
           <button
             type="button"
             onClick={handleCreate}
-            className="gradient-primary rounded-full px-6 py-2.5 text-sm font-semibold text-white"
+            className="gradient-primary cursor-pointer rounded-full px-6 py-2.5 text-sm font-semibold text-white"
           >
             Enviar Ticket
           </button>
@@ -304,14 +446,14 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
               key={t.id}
               type="button"
               onClick={() => setSelected(t)}
-              className={`flex w-full items-center justify-between rounded-2xl border p-4 text-left transition ${
+              className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border p-4 text-left transition ${
                 selected?.id === t.id
                   ? "border-violet-500 bg-violet-50/20"
                   : "border-slate-200 bg-white hover:border-slate-300"
               }`}
             >
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-xs font-semibold text-violet-700">
                     {t.ticket_number}
                   </span>
@@ -323,47 +465,258 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
                     {t.priority_code}
                   </span>
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                    {t.status_code}
+                    {statusNameMap.get(t.status_code) ?? t.status_code}
                   </span>
+                  {(t.reopen_count ?? 0) > 0 && (
+                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                      Reabierto ×{t.reopen_count}
+                    </span>
+                  )}
                 </div>
                 <p className="mt-1 text-sm font-medium text-slate-900">{t.title}</p>
               </div>
-              <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                  FLAG_STYLES[t.sla_flag.flag]
-                }`}
-              >
-                <Flag className="h-3 w-3" />
-                {t.sla_flag.label} ({t.sla_flag.percent}%)
-              </span>
+              {t.sla_flag.is_paused ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                  <PauseCircle className="h-3.5 w-3.5" />
+                  SLA en pausa ({t.sla_flag.percent}%)
+                </span>
+              ) : (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                    FLAG_STYLES[t.sla_flag.flag]
+                  }`}
+                >
+                  <Flag className="h-3 w-3" />
+                  {t.sla_flag.label} ({t.sla_flag.percent}%)
+                </span>
+              )}
             </button>
           ))}
         </div>
 
         {selected && (
-          <div className="rounded-3xl border border-slate-200 bg-white p-5 lg:col-span-2">
-            <p className="font-mono text-xs font-semibold text-violet-700">
-              {selected.ticket_number}
-            </p>
-            <h3 className="mt-1 text-base font-semibold text-slate-900">{selected.title}</h3>
-            <p className="mt-2 text-xs text-slate-600">{selected.description}</p>
+          <div className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 lg:col-span-2">
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-mono text-xs font-semibold text-violet-700">
+                  {selected.ticket_number}
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-800">
+                    {statusNameMap.get(selected.status_code) ?? selected.status_code}
+                  </span>
+                  {(selected.reopen_count ?? 0) > 0 && (
+                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                      Reabierto ×{selected.reopen_count}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <h3 className="mt-1 text-base font-semibold text-slate-900">{selected.title}</h3>
+              <p className="mt-1.5 text-xs text-slate-600">{selected.description}</p>
+            </div>
 
-            <div className="mt-4 space-y-1.5 rounded-2xl bg-slate-50 p-3 text-xs text-slate-600">
+            {/* Real SLA Pause alert */}
+            {selected.sla_flag.is_paused && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <PauseCircle className="h-4 w-4 text-amber-600" />
+                  <span>Reloj de SLA en Pausa Real</span>
+                </div>
+                {selected.hold_reason && (
+                  <p className="mt-1">
+                    <strong>Motivo:</strong> {selected.hold_reason}
+                  </p>
+                )}
+                {selected.estimated_resume_at && (
+                  <p className="mt-0.5">
+                    <strong>Reanudación estimada:</strong>{" "}
+                    {new Date(selected.estimated_resume_at).toLocaleString("es-PA")}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Captured resolution / cancel / reopen summary */}
+            {(selected.root_cause ||
+              selected.solution ||
+              selected.cancel_reason ||
+              selected.last_reopen_reason) && (
+              <div className="space-y-1 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
+                {selected.root_cause && (
+                  <p>
+                    <strong>Causa raíz:</strong> {selected.root_cause}
+                  </p>
+                )}
+                {selected.solution && (
+                  <p>
+                    <strong>Solución:</strong> {selected.solution}
+                  </p>
+                )}
+                {selected.cancel_reason && (
+                  <p>
+                    <strong>Motivo cancelación:</strong> {selected.cancel_reason}
+                  </p>
+                )}
+                {selected.last_reopen_reason && (
+                  <p>
+                    <strong>Último motivo de reapertura:</strong> {selected.last_reopen_reason}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Lifecycle timing */}
+            <div className="space-y-1.5 rounded-2xl bg-slate-50 p-3 text-xs text-slate-600">
               <div className="flex items-center gap-1.5 font-medium text-slate-800">
                 <Clock className="h-3.5 w-3.5 text-violet-600" />
                 <span>Cronometraje del Ciclo de Vida</span>
               </div>
-              <p>Equipo: {selected.device_name ?? "N/D"} · IP: {selected.client_ip ?? "N/D"}</p>
               <p>
-                Impacto: <span className="font-medium capitalize">{selected.impact ?? "medio"}</span> ·
-                Urgencia: <span className="font-medium capitalize">{selected.urgency ?? "moderada"}</span> ·
-                SLA Objetivo: <span className="font-medium">{selected.sla_flag.target_minutes ?? "-"} min</span>
+                Equipo: {selected.device_name ?? "N/D"} · IP: {selected.client_ip ?? "N/D"}
               </p>
-              <p>Asignación: {selected.time_to_assign_seconds}s · Atención: {selected.active_handling_seconds}s</p>
-              <p>Espera Usuario: {selected.wait_user_seconds}s · Proveedor: {selected.wait_vendor_seconds}s</p>
+              <p>
+                Impacto: <span className="font-medium capitalize">{selected.impact ?? "medio"}</span>{" "}
+                · Urgencia:{" "}
+                <span className="font-medium capitalize">{selected.urgency ?? "moderada"}</span> ·
+                SLA Objetivo:{" "}
+                <span className="font-medium">{selected.sla_flag.target_minutes ?? "-"} min</span>
+              </p>
+              <p>
+                Asignación: {selected.time_to_assign_seconds}s · Atención:{" "}
+                {selected.active_handling_seconds}s
+              </p>
+              <p>
+                Espera Usuario: {selected.wait_user_seconds}s · Proveedor:{" "}
+                {selected.wait_vendor_seconds}s · Pausa SLA:{" "}
+                {selected.sla_paused_total_seconds ?? 0}s
+              </p>
             </div>
 
-            <div className="mt-4 space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
+            {/* Guided Allowed Transitions (Phase 1) */}
+            <div className="space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
+              <p className="font-semibold text-slate-900">Transiciones Permitidas</p>
+              {transitionError && (
+                <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] text-red-700">
+                  {transitionError}
+                </div>
+              )}
+              {availableTransitions.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  No hay transiciones disponibles desde este estado para tu rol actual.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {availableTransitions.map((tr) => (
+                    <button
+                      key={`${tr.from_status_code}-${tr.to_status_code}`}
+                      type="button"
+                      disabled={transitionBusy}
+                      onClick={() => handleTransitionClick(tr)}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition ${
+                        pendingTransition?.to_status_code === tr.to_status_code
+                          ? "border-violet-500 bg-violet-50 text-violet-900"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: tr.to_status_color || "#7C3AED" }}
+                      />
+                      {tr.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Required fields prompt for chosen transition */}
+              {pendingTransition && (
+                <div className="space-y-2.5 rounded-xl border border-violet-200 bg-violet-50/40 p-3">
+                  <p className="font-semibold text-violet-950">
+                    {pendingTransition.label} → {pendingTransition.to_status_name}
+                  </p>
+                  {pendingTransition.required_fields.map((field) => (
+                    <div key={field.key}>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-700">
+                        {field.label} *
+                      </label>
+                      {field.type === "datetime" ? (
+                        <input
+                          type="datetime-local"
+                          value={transitionValues[field.key] ?? ""}
+                          onChange={(e) =>
+                            setTransitionValues((prev) => ({
+                              ...prev,
+                              [field.key]: e.target.value,
+                            }))
+                          }
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                        />
+                      ) : (
+                        <textarea
+                          rows={2}
+                          value={transitionValues[field.key] ?? ""}
+                          onChange={(e) =>
+                            setTransitionValues((prev) => ({
+                              ...prev,
+                              [field.key]: e.target.value,
+                            }))
+                          }
+                          placeholder={`Ingresa ${field.label.toLowerCase()}...`}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                        />
+                      )}
+                    </div>
+                  ))}
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingTransition(null);
+                        setTransitionError(null);
+                      }}
+                      className="cursor-pointer rounded-full border border-slate-200 bg-white px-3.5 py-1 text-[11px] font-semibold text-slate-600"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={transitionBusy}
+                      onClick={() => executeTransition(pendingTransition, transitionValues)}
+                      className="gradient-primary cursor-pointer rounded-full px-4 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
+                    >
+                      {transitionBusy ? "Aplicando..." : "Confirmar transición"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Engineer assignment */}
+              <div className="flex gap-2 border-t border-slate-100 pt-2.5">
+                <select
+                  value={assigneeId}
+                  onChange={(e) => setAssigneeId(e.target.value)}
+                  className="flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                >
+                  <option value="">Sin ingeniero asignado</option>
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.display_name} ({u.upn})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleAssign}
+                  className="cursor-pointer rounded-full border border-slate-200 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Asignar
+                </button>
+              </div>
+            </div>
+
+            {/* Triage */}
+            <div className="space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
               <p className="font-semibold text-slate-900">
                 Triage del Ingeniero · Impacto × Urgencia → SLA
               </p>
@@ -409,61 +762,57 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
               <button
                 type="button"
                 onClick={handleTriageUpdate}
-                className="gradient-primary w-full rounded-full px-4 py-2 text-xs font-semibold text-white"
+                className="gradient-primary w-full cursor-pointer rounded-full px-4 py-2 text-xs font-semibold text-white"
               >
                 Actualizar Triage y SLA
               </button>
               {triageMsg && <p className="text-[11px] font-medium text-emerald-700">{triageMsg}</p>}
             </div>
 
-            {/* Asignación de Ingeniero y Cambio de Estado */}
-            <div className="mt-4 space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
-              <p className="font-semibold text-slate-900">Gestión del Ticket</p>
-              <div className="flex gap-2">
-                <select
-                  value={assigneeId}
-                  onChange={(e) => setAssigneeId(e.target.value)}
-                  className="flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
-                >
-                  <option value="">Sin ingeniero asignado</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.display_name} ({u.upn})
-                    </option>
+            {/* Transition Audit Log (Phase 1) */}
+            {transitionHistory.length > 0 && (
+              <div className="space-y-2 rounded-2xl border border-slate-200 p-3.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                  <History className="h-3.5 w-3.5 text-violet-600" />
+                  <span>Auditoría de Transiciones ({transitionHistory.length})</span>
+                </div>
+                <div className="max-h-44 space-y-2 overflow-y-auto">
+                  {transitionHistory.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="rounded-xl border border-slate-100 bg-slate-50/80 p-2.5 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
+                          {statusNameMap.get(ev.from_status_code) ?? ev.from_status_code}
+                          <ArrowRight className="h-3 w-3 text-violet-600" />
+                          {statusNameMap.get(ev.to_status_code) ?? ev.to_status_code}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {new Date(ev.occurred_at).toLocaleString("es-PA")}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-[10px] text-slate-500">
+                        Por <strong>{ev.actor_name}</strong>
+                        {ev.sla_was_paused ? " · Estuvo en pausa SLA" : ""}
+                      </p>
+                      {Object.keys(ev.captured_fields || {}).length > 0 && (
+                        <div className="mt-1 space-y-0.5 border-t border-slate-200/70 pt-1 text-[10px] text-slate-600">
+                          {Object.entries(ev.captured_fields).map(([k, v]) => (
+                            <p key={k}>
+                              <strong>{FIELD_LABELS[k] || k}:</strong> {String(v)}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAssign}
-                  className="rounded-full border border-slate-200 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Asignar
-                </button>
+                </div>
               </div>
-              <div className="flex gap-2">
-                <select
-                  value={nextStatusCode}
-                  onChange={(e) => setNextStatusCode(e.target.value)}
-                  className="flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
-                >
-                  {statuses.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      Estado: {s.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleStatusTransition}
-                  className="rounded-full border border-slate-200 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Cambiar Estado
-                </button>
-              </div>
-            </div>
+            )}
 
             {/* Comentarios y Notas */}
-            <div className="mt-4 space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
+            <div className="space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
               <p className="font-semibold text-slate-900">
                 Seguimiento y Notas ({comments.length})
               </p>
@@ -494,7 +843,7 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
                 className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
               />
               <div className="flex items-center justify-between">
-                <label className="flex items-center gap-1.5 text-[11px] text-slate-600">
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600">
                   <input
                     type="checkbox"
                     checked={commentInternal}
@@ -505,7 +854,7 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
                 <button
                   type="button"
                   onClick={handleAddComment}
-                  className="rounded-full border border-slate-200 px-3.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  className="cursor-pointer rounded-full border border-slate-200 px-3.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                 >
                   Agregar Nota
                 </button>
@@ -513,11 +862,11 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
             </div>
 
             {selected.status_code === "resuelto" && (
-              <div className="mt-4 flex gap-2">
+              <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => handleResolution("approve_close")}
-                  className="gradient-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white"
+                  className="gradient-primary inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2 text-xs font-semibold text-white"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   Aprobar y Cerrar
@@ -525,7 +874,7 @@ export function TicketBoard({ catalogId, token }: { catalogId: string; token?: s
                 <button
                   type="button"
                   onClick={() => handleResolution("reject_not_resolved")}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
+                  className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                   No Resuelto
