@@ -346,8 +346,8 @@ def test_phase2_24x7_vs_business_hours_response_breach_and_l1_l2_l3_escalations(
         },
     )
 
-    # Create both tickets on Saturday 22:00 UTC (outside business hours!)
-    sat_22 = datetime(2026, 12, 12, 22, 0, tzinfo=timezone.utc)
+    # Create both tickets on a past Saturday 22:00 UTC (outside business hours!)
+    sat_22 = datetime(2026, 1, 10, 22, 0, tzinfo=timezone.utc)
     svc = TicketService(db)
     t_vip = svc.create_ticket(
         catalog_id=uuid.UUID(cat_id),
