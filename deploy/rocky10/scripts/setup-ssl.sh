@@ -53,6 +53,7 @@ fail() { echo "  [ERROR] $*" >&2; exit 1; }
 
 [[ "${EUID:-$(id -u)}" -eq 0 ]] || fail "setup-ssl.sh debe ejecutarse como root."
 [[ -n "$DOMAIN" ]] || fail "Debes indicar --domain <fqdn> (ej. service.mayszl.com)."
+unset SUDO_USER SUDO_UID SUDO_GID || true
 
 mkdir -p "$SSL_DIR" "$WEBROOT"
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo 127.0.0.1)"
