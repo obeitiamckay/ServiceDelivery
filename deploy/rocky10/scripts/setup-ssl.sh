@@ -84,8 +84,7 @@ ensure_acme_installed() {
     log "Instalando cliente ACME (acme.sh) en ${ACME_HOME}..."
     rm -rf /tmp/acme-sh-install
     git clone --depth 1 https://github.com/acmesh-official/acme.sh.git /tmp/acme-sh-install >/dev/null 2>&1
-    cd /tmp/acme-sh-install
-    ./acme.sh --install --nocron --home "$ACME_HOME" --accountemail "${EMAIL:-admin@${DOMAIN}}" >/dev/null
+    (cd /tmp/acme-sh-install && ./acme.sh --install --nocron --home "$ACME_HOME" --accountemail "${EMAIL:-admin@${DOMAIN}}" >/dev/null)
     rm -rf /tmp/acme-sh-install
   fi
   "${ACME_HOME}/acme.sh" --home "$ACME_HOME" --set-default-ca --server letsencrypt >/dev/null
