@@ -287,13 +287,13 @@ if [[ -z "$SRC_ROOT" ]]; then
     ok "Clonando $REPO_URL (rama $BRANCH) en /opt/servicedelivery..."
     rm -rf /tmp/servicedelivery-clone
     git clone --branch "$BRANCH" --single-branch "$REPO_URL" /tmp/servicedelivery-clone
-    cp -a /tmp/servicedelivery-clone/. /opt/servicedelivery/
+    cp -r --no-preserve=context /tmp/servicedelivery-clone/. /opt/servicedelivery/
     rm -rf /tmp/servicedelivery-clone
   fi
   APP_ROOT="/opt/servicedelivery"
 elif [[ "$SRC_ROOT" != "/opt/servicedelivery" ]]; then
   ok "Copiando código fuente desde $SRC_ROOT hacia /opt/servicedelivery..."
-  cp -a "$SRC_ROOT/." /opt/servicedelivery/
+  cp -r --no-preserve=context "$SRC_ROOT/." /opt/servicedelivery/
   APP_ROOT="/opt/servicedelivery"
 else
   APP_ROOT="/opt/servicedelivery"
@@ -664,11 +664,21 @@ chmod 755 /opt/servicedelivery/frontend
 chmod -R a+rX /opt/servicedelivery/frontend/dist
 
 if command -v semanage >/dev/null 2>&1; then
+  semanage fcontext -a -t bin_t "/opt/servicedelivery/venv/bin(/.*)?" 2>/dev/null || \
+    semanage fcontext -m -t bin_t "/opt/servicedelivery/venv/bin(/.*)?" 2>/dev/null || true
+  semanage fcontext -a -t bin_t "/opt/servicedelivery-sidecar/venv/bin(/.*)?" 2>/dev/null || \
+    semanage fcontext -m -t bin_t "/opt/servicedelivery-sidecar/venv/bin(/.*)?" 2>/dev/null || true
+  semanage fcontext -a -t bin_t "/opt/servicedelivery/scripts(/.*)?" 2>/dev/null || \
+    semanage fcontext -m -t bin_t "/opt/servicedelivery/scripts(/.*)?" 2>/dev/null || true
   semanage fcontext -a -t httpd_sys_content_t "/opt/servicedelivery/frontend/dist(/.*)?" 2>/dev/null || \
     semanage fcontext -m -t httpd_sys_content_t "/opt/servicedelivery/frontend/dist(/.*)?" 2>/dev/null || true
-  restorecon -Rv /opt/servicedelivery/frontend/dist >/dev/null 2>&1 || true
+  semanage fcontext -a -t httpd_sys_content_t "/var/www/certbot(/.*)?" 2>/dev/null || \
+    semanage fcontext -m -t httpd_sys_content_t "/var/www/certbot(/.*)?" 2>/dev/null || true
+  restorecon -RF /opt/servicedelivery /opt/servicedelivery-sidecar /etc/servicedelivery \
+    /var/lib/servicedelivery /var/log/servicedelivery /var/www/certbot >/dev/null 2>&1 || true
 else
-  chcon -R -t httpd_sys_content_t /opt/servicedelivery/frontend/dist 2>/dev/null || true
+  chcon -R -t bin_t /opt/servicedelivery/venv/bin /opt/servicedelivery-sidecar/venv/bin /opt/servicedelivery/scripts 2>/dev/null || true
+  chcon -R -t httpd_sys_content_t /opt/servicedelivery/frontend/dist /var/www/certbot 2>/dev/null || true
 fi
 setsebool -P httpd_can_network_connect 1 2>/dev/null || true
 
