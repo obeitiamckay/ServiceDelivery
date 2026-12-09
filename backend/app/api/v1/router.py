@@ -18,6 +18,7 @@ from app.api.v1.email_channels import router as email_router
 from app.api.v1.maintenance import router as maintenance_router
 from app.api.v1.parameterization import router as parameterization_router
 from app.api.v1.problems_changes import router as problems_changes_router
+from app.api.v1.productivity import router as productivity_router
 from app.api.v1.setup_wizard import router as setup_wizard_router
 from app.api.v1.tickets import router as tickets_router
 from app.core.config import get_settings
@@ -39,6 +40,7 @@ router.include_router(email_router)
 router.include_router(catalog_items_router)
 router.include_router(cmdb_itsm_router)
 router.include_router(problems_changes_router)
+router.include_router(productivity_router)
 router.include_router(analytics_router)
 router.include_router(maintenance_router)
 router.include_router(setup_wizard_router)

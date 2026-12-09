@@ -52,6 +52,15 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 - **Flujos configurables por tipo (`change_type_configs`):** `estandar`, `normal` y `emergencia` se administran desde la UI (**Cambios y CAB**): aprobaciones requeridas, aprobadores/roles CAB, horas mínimas de antelación, exigencia de ventana, anulación de conflictos y revisión post-implementación (PIR).
 - **Calendario de cambios y detección de conflictos (`change_windows`):** soporta ventanas de mantenimiento y ventanas de congelamiento (`blackout`), detectando automáticamente solapamientos de horario sobre un mismo activo CMDB (`409 Conflict` / alerta visual en calendario).
 
+## Productividad del agente y encuesta CSAT (Fase 5)
+
+- **Relaciones padre/hijo, tickets relacionados y fusión de duplicados:** `PATCH /api/v1/tickets/{id}/parent` (con prevención de ciclos), `POST /api/v1/tickets/{id}/relations` y `POST /api/v1/tickets/{id}/merge` (enlaza y cierra el duplicado dejando referencia cruzada y excluyéndolo de métricas).
+- **Subtareas con bloqueo configurable (`ticket_tasks`):** gestión de tareas con responsable y estado dentro de cada ticket; desde **Administración → Productividad y CSAT** se puede activar `block_resolve_with_open_tasks` para impedir resolver tickets con tareas pendientes.
+- **Worklog (`ticket_worklogs`):** registro de minutos trabajados por agente, desglose por agente y totales por ticket (`worklog_total_minutes`).
+- **Notas internas privadas vs respuestas públicas:** diferenciación visual clara (tarjetas ámbar con candado vs respuestas públicas) y aislamiento estricto en API (usuarios finales nunca ven ni pueden publicar notas internas).
+- **Respuestas predefinidas y plantillas de ticket:** administrables en BD (`canned_responses` y `ticket_templates`, con tareas predefinidas autogeneradas al crear desde plantilla `POST /catalogs/{id}/tickets/from-template/{tpl_id}`).
+- **Encuesta CSAT al resolver/cerrar:** escala configurable (1–3, 1–5 o 1–10) y pregunta editable en `csat_survey_configs`, con resultados y distribución integrados en **Analítica** (`GET /api/v1/catalogs/{id}/analytics`).
+
 ## Despliegue y actualización en Rocky Linux 10
 
 ### Instalación inicial

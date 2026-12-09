@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import (
     CatalogSchedule,
+    CsatSurveyConfig,
     LifecycleAuditEvent,
     Role,
     ServiceCatalog,
@@ -19,6 +20,7 @@ from app.db.models import (
     TicketPriority,
     TicketSequence,
     TicketStatus,
+    TicketTask,
     TicketTransitionLog,
     User,
     UserCatalogRole,
@@ -783,6 +785,29 @@ class TicketService:
         # Enforce parameterizable required triage fields when moving into active work/resolution
         if target_status_code in ("en_progreso", "resuelto") and not bypass_graph_rules:
             self._validate_required_triage_fields(ticket)
+
+        # Phase 5: Configurable block when resolving a ticket with open subtasks
+        if target_status_code == "resuelto" and not bypass_graph_rules:
+            prod_cfg = self.db.scalar(
+                select(CsatSurveyConfig).where(CsatSurveyConfig.catalog_id == ticket.catalog_id)
+            )
+            if prod_cfg and prod_cfg.block_resolve_with_open_tasks:
+                open_tasks = (
+                    self.db.scalar(
+                        select(func.count())
+                        .select_from(TicketTask)
+                        .where(
+                            TicketTask.ticket_id == ticket.id,
+                            TicketTask.status.in_(["pendiente", "en_progreso"]),
+                        )
+                    )
+                    or 0
+                )
+                if open_tasks > 0:
+                    raise InvalidTicketTransitionError(
+                        f"No se puede resolver el ticket porque tiene {open_tasks} tarea(s) abierta(s) pendiente(s). "
+                        "Completa o cancela las tareas antes de resolver."
+                    )
 
         # Parse & normalize captured fields before mutating ticket
         captured: dict[str, Any] = {}

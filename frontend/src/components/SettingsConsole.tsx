@@ -11,6 +11,7 @@ import {
   Mail,
   Network,
   ShieldCheck,
+  Star,
   Terminal,
   Users,
 } from "lucide-react";
@@ -25,6 +26,7 @@ import { CategoriesCatalogEditor } from "./config/CategoriesCatalogEditor";
 import { EmailConfigEditor } from "./config/EmailConfigEditor";
 import { DirectoryConfigEditor } from "./config/DirectoryConfigEditor";
 import { ChangeWorkflowConfigEditor } from "./config/ChangeWorkflowConfigEditor";
+import { ProductivityConfigEditor } from "./config/ProductivityConfigEditor";
 import { ConfigAuditViewer } from "./config/ConfigAuditViewer";
 
 interface SettingsConsoleProps {
@@ -44,6 +46,7 @@ type AdminSection =
   | "email"
   | "directory"
   | "changes_cab"
+  | "productivity"
   | "cmdb"
   | "maint"
   | "audit";
@@ -64,6 +67,7 @@ const NAV_ITEMS: Array<{
   { key: "email", label: "Correo y Plantillas", icon: Mail },
   { key: "directory", label: "Directorio AD/LDAP", icon: Network },
   { key: "changes_cab", label: "Cambios y CAB", icon: GitPullRequest, requiresCatalog: true },
+  { key: "productivity", label: "Productividad y CSAT", icon: Star, requiresCatalog: true },
   { key: "cmdb", label: "CMDB y Oracle ERP", icon: Database, requiresCatalog: true },
   { key: "maint", label: "Mantenimiento Servidor", icon: Terminal },
   { key: "audit", label: "Bitácora de Configuración", icon: History },
@@ -201,6 +205,13 @@ export function SettingsConsole({ catalogId, token, onConfigChanged }: SettingsC
             )}
             {section === "changes_cab" && (
               <ChangeWorkflowConfigEditor
+                catalogId={catalogId}
+                token={token}
+                onSaved={() => onConfigChanged?.()}
+              />
+            )}
+            {section === "productivity" && (
+              <ProductivityConfigEditor
                 catalogId={catalogId}
                 token={token}
                 onSaved={() => onConfigChanged?.()}

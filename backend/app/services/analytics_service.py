@@ -15,11 +15,14 @@ from sqlalchemy.orm import Session
 
 from app.db.models import (
     CatalogSchedule,
+    CsatSurveyConfig,
     EmailOutbox,
     LifecycleAuditEvent,
     ScheduledReport,
     ServiceCatalog,
     Ticket,
+    TicketCsatResponse,
+    TicketWorklog,
     User,
     UserCatalogRole,
 )
@@ -153,6 +156,43 @@ class AnalyticsService:
             )
         } if tech_buckets else {}
 
+        # Phase 5: CSAT satisfaction survey analytics & agent worklog totals
+        csat_cfg = self.db.scalar(
+            select(CsatSurveyConfig).where(CsatSurveyConfig.catalog_id == catalog_id)
+        )
+        csat_scale_max = csat_cfg.scale_max if csat_cfg else 5
+        csat_stmt = select(TicketCsatResponse).where(TicketCsatResponse.catalog_id == catalog_id)
+        if date_from is not None:
+            csat_stmt = csat_stmt.where(TicketCsatResponse.submitted_at >= date_from)
+        if date_to is not None:
+            csat_stmt = csat_stmt.where(TicketCsatResponse.submitted_at <= date_to)
+        if assignee_id is not None:
+            csat_stmt = csat_stmt.where(TicketCsatResponse.assignee_id == assignee_id)
+        csat_rows = list(self.db.scalars(csat_stmt))
+
+        csat_dist = {str(i): 0 for i in range(1, csat_scale_max + 1)}
+        csat_by_tech: dict[uuid.UUID, list[int]] = defaultdict(list)
+        satisfied_count = 0
+        for cr in csat_rows:
+            csat_dist[str(cr.score)] = csat_dist.get(str(cr.score), 0) + 1
+            if cr.score >= max(1, int(round(cr.scale_max * 0.8))):
+                satisfied_count += 1
+            if cr.assignee_id:
+                csat_by_tech[cr.assignee_id].append(cr.score)
+
+        wl_stmt = select(TicketWorklog).where(TicketWorklog.catalog_id == catalog_id)
+        if date_from is not None:
+            wl_stmt = wl_stmt.where(TicketWorklog.worked_at >= date_from)
+        if date_to is not None:
+            wl_stmt = wl_stmt.where(TicketWorklog.worked_at <= date_to)
+        if assignee_id is not None:
+            wl_stmt = wl_stmt.where(TicketWorklog.agent_id == assignee_id)
+        wl_by_tech: dict[uuid.UUID, int] = defaultdict(int)
+        total_worklog_minutes = 0
+        for wl in self.db.scalars(wl_stmt):
+            wl_by_tech[wl.agent_id] += wl.minutes_spent
+            total_worklog_minutes += wl.minutes_spent
+
         by_technician = []
         for uid, b in tech_buckets.items():
             u = users_by_id.get(uid)
@@ -162,6 +202,7 @@ class AnalyticsService:
                 if b["sla_evaluated"] > 0
                 else 100.0
             )
+            tech_scores = csat_by_tech.get(uid, [])
             by_technician.append(
                 {
                     "technician_id": str(uid),
@@ -170,6 +211,10 @@ class AnalyticsService:
                     "open_workload": b["open_workload"],
                     "closed_or_resolved": b["closed_or_resolved"],
                     "active_hours": round(b["active_handling_seconds"] / 3600, 2),
+                    "worklog_minutes": wl_by_tech.get(uid, 0),
+                    "csat_avg": round(sum(tech_scores) / len(tech_scores), 2)
+                    if tech_scores
+                    else None,
                     "utilization_pct": util_pct,
                     "sla_compliance_pct": tech_sla,
                 }
@@ -179,6 +224,13 @@ class AnalyticsService:
             round(sum(x["utilization_pct"] for x in by_technician) / len(by_technician), 1)
             if by_technician
             else 0.0
+        )
+
+        csat_avg = (
+            round(sum(c.score for c in csat_rows) / len(csat_rows), 2) if csat_rows else None
+        )
+        csat_sat_pct = (
+            round((satisfied_count / len(csat_rows)) * 100, 1) if csat_rows else None
         )
 
         return {
@@ -197,6 +249,16 @@ class AnalyticsService:
                 if sla_evaluated > 0
                 else 100.0,
                 "avg_utilization_pct": avg_util,
+                "total_worklog_minutes": total_worklog_minutes,
+                "csat_avg": csat_avg,
+                "csat_satisfaction_pct": csat_sat_pct,
+            },
+            "csat": {
+                "scale_max": csat_scale_max,
+                "responses_count": len(csat_rows),
+                "avg_score": csat_avg,
+                "satisfaction_pct": csat_sat_pct,
+                "distribution": csat_dist,
             },
             "sla_flags_breakdown": flags,
             "by_technician": by_technician,

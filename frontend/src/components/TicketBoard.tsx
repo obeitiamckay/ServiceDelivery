@@ -5,7 +5,9 @@ import {
   CheckCircle2,
   Clock,
   Flag,
+  Globe,
   History,
+  Lock,
   PauseCircle,
   Plus,
   RotateCcw,
@@ -14,6 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { TicketProductivityPanel } from "./TicketProductivityPanel";
 
 interface SlaFlag {
   percent: number;
@@ -134,9 +137,11 @@ interface TicketItem {
 }
 
 interface TicketDetail extends TicketItem {
+  can_view_internal_notes?: boolean;
   comments?: Array<{
     id: string;
     author_id: string;
+    author_name?: string;
     body: string;
     is_internal: boolean;
     created_at: string;
@@ -215,8 +220,31 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   const [users, setUsers] = useState<Array<{ id: string; upn: string; display_name: string }>>([]);
   const [statuses, setStatuses] = useState<Array<{ code: string; name: string; color?: string }>>([]);
   const [comments, setComments] = useState<
-    Array<{ id: string; author_id: string; body: string; is_internal: boolean; created_at: string }>
+    Array<{
+      id: string;
+      author_id: string;
+      author_name?: string;
+      body: string;
+      is_internal: boolean;
+      created_at: string;
+    }>
   >([]);
+  const [cannedResponses, setCannedResponses] = useState<
+    Array<{ id: string; title: string; shortcut: string | null; body: string; is_internal_default: boolean }>
+  >([]);
+  const [ticketTemplates, setTicketTemplates] = useState<
+    Array<{
+      id: string;
+      name: string;
+      ticket_type: "incidente" | "solicitud";
+      default_title: string;
+      default_description: string;
+      default_category_id: string | null;
+      default_support_group_id: string | null;
+      default_tasks: Array<{ title: string }>;
+    }>
+  >([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [availableTransitions, setAvailableTransitions] = useState<AvailableTransition[]>([]);
   const [transitionHistory, setTransitionHistory] = useState<TransitionLogItem[]>([]);
   const [escalationHistory, setEscalationHistory] = useState<EscalationLogItem[]>([]);
@@ -339,6 +367,31 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
     )
       .then(setGroups)
       .catch(() => null);
+    apiFetch<
+      Array<{
+        id: string;
+        title: string;
+        shortcut: string | null;
+        body: string;
+        is_internal_default: boolean;
+      }>
+    >(`/api/v1/catalogs/${catalogId}/canned-responses`, token)
+      .then(setCannedResponses)
+      .catch(() => null);
+    apiFetch<
+      Array<{
+        id: string;
+        name: string;
+        ticket_type: "incidente" | "solicitud";
+        default_title: string;
+        default_description: string;
+        default_category_id: string | null;
+        default_support_group_id: string | null;
+        default_tasks: Array<{ title: string }>;
+      }>
+    >(`/api/v1/catalogs/${catalogId}/ticket-templates`, token)
+      .then(setTicketTemplates)
+      .catch(() => null);
   }, [catalogId, token]);
 
   useEffect(() => {
@@ -357,16 +410,28 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   const handleCreate = async () => {
     if (!title.trim() || !description.trim()) return;
     try {
-      const created = await apiFetch<TicketItem>(`/api/v1/catalogs/${catalogId}/tickets`, token, {
-        method: "POST",
-        body: JSON.stringify({
-          ticket_type: ticketType,
-          title: title.trim(),
-          description: description.trim(),
-          category_id: createCategoryId || null,
-          support_group_id: createGroupId || null,
-        }),
-      });
+      const created = selectedTemplateId
+        ? await apiFetch<TicketItem>(
+            `/api/v1/catalogs/${catalogId}/tickets/from-template/${selectedTemplateId}`,
+            token,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                title: title.trim(),
+                description: description.trim(),
+              }),
+            }
+          )
+        : await apiFetch<TicketItem>(`/api/v1/catalogs/${catalogId}/tickets`, token, {
+            method: "POST",
+            body: JSON.stringify({
+              ticket_type: ticketType,
+              title: title.trim(),
+              description: description.trim(),
+              category_id: createCategoryId || null,
+              support_group_id: createGroupId || null,
+            }),
+          });
       if (file) {
         const form = new FormData();
         form.append("file", file);
@@ -379,6 +444,7 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       setDescription("");
       setCreateCategoryId("");
       setCreateGroupId("");
+      setSelectedTemplateId("");
       setFile(null);
       setShowCreate(false);
       loadTickets();
@@ -721,6 +787,34 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
 
       {showCreate && (
         <div className="space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
+          {ticketTemplates.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-violet-50/60 p-2.5 text-xs">
+              <span className="font-semibold text-violet-900">Usar plantilla:</span>
+              <select
+                value={selectedTemplateId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedTemplateId(id);
+                  const tpl = ticketTemplates.find((x) => x.id === id);
+                  if (tpl) {
+                    setTicketType(tpl.ticket_type);
+                    setTitle(tpl.default_title);
+                    setDescription(tpl.default_description);
+                    setCreateCategoryId(tpl.default_category_id ?? "");
+                    setCreateGroupId(tpl.default_support_group_id ?? "");
+                  }
+                }}
+                className="flex-1 rounded-xl border border-violet-200 bg-white px-3 py-1.5 text-xs"
+              >
+                <option value="">Ninguna (ticket en blanco)</option>
+                {ticketTemplates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name} ({tpl.default_tasks.length} tareas)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="flex gap-2">
             {(["incidente", "solicitud"] as const).map((t) => (
               <button
@@ -1387,52 +1481,121 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
               </div>
             )}
 
-            {/* Comentarios y Notas */}
+            {/* Phase 5: Tasks, Worklog, Relations/Merge & CSAT */}
+            <TicketProductivityPanel
+              ticketId={selected.id}
+              token={token}
+              allTickets={tickets}
+              users={users}
+              onTicketMutated={() => {
+                loadTickets();
+                loadTicketDetail(selected.id);
+              }}
+            />
+
+            {/* Comentarios Públicos vs Notas Internas Privadas (Phase 5) */}
             <div className="space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
-              <p className="font-semibold text-slate-900">
-                Seguimiento y Notas ({comments.length})
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-slate-900">
+                  Conversación y Notas Internas ({comments.length})
+                </p>
+                {cannedResponses.length > 0 && (
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const found = cannedResponses.find((c) => c.id === e.target.value);
+                      if (found) {
+                        setCommentBody((prev) => (prev ? `${prev}\n${found.body}` : found.body));
+                        setCommentInternal(found.is_internal_default);
+                      }
+                      e.target.value = "";
+                    }}
+                    className="rounded-full border border-violet-200 bg-violet-50 px-2.5 py-1 text-[10px] font-semibold text-violet-800"
+                  >
+                    <option value="">+ Respuesta predefinida...</option>
+                    {cannedResponses.map((cr) => (
+                      <option key={cr.id} value={cr.id}>
+                        {cr.shortcut ? `[${cr.shortcut}] ` : ""}
+                        {cr.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
               {comments.length > 0 && (
-                <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                <div className="max-h-48 space-y-2 overflow-y-auto">
                   {comments.map((c) => (
                     <div
                       key={c.id}
                       className={`rounded-xl px-3 py-2 text-[11px] ${
                         c.is_internal
-                          ? "border border-amber-200 bg-amber-50 text-amber-900"
-                          : "bg-slate-50 text-slate-700"
+                          ? "border-2 border-amber-300 bg-amber-50/90 text-amber-950"
+                          : "border border-sky-100 bg-sky-50/40 text-slate-800"
                       }`}
                     >
-                      <span className="font-semibold">
-                        {c.is_internal ? "[Nota interna] " : ""}
-                      </span>
-                      {c.body}
+                      <div className="mb-1 flex items-center justify-between text-[10px]">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-bold ${
+                            c.is_internal
+                              ? "bg-amber-200/80 text-amber-900"
+                              : "bg-sky-100 text-sky-800"
+                          }`}
+                        >
+                          {c.is_internal ? (
+                            <>
+                              <Lock className="h-2.5 w-2.5" /> Nota interna privada
+                            </>
+                          ) : (
+                            <>
+                              <Globe className="h-2.5 w-2.5" /> Respuesta pública
+                            </>
+                          )}
+                        </span>
+                        <span className="text-slate-400">
+                          {c.author_name ? `${c.author_name} · ` : ""}
+                          {new Date(c.created_at).toLocaleString("es-PA")}
+                        </span>
+                      </div>
+                      <p className="whitespace-pre-wrap">{c.body}</p>
                     </div>
                   ))}
                 </div>
               )}
               <textarea
                 rows={2}
-                placeholder="Escribe una actualización para el usuario o nota interna..."
+                placeholder={
+                  commentInternal
+                    ? "Escribe una nota interna privada (invisible para el usuario final)..."
+                    : "Escribe una respuesta pública visible para el solicitante..."
+                }
                 value={commentBody}
                 onChange={(e) => setCommentBody(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+                className={`w-full rounded-xl border px-3 py-1.5 text-xs ${
+                  commentInternal
+                    ? "border-amber-300 bg-amber-50/40"
+                    : "border-slate-200 bg-white"
+                }`}
               />
               <div className="flex items-center justify-between">
-                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-600">
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700">
                   <input
                     type="checkbox"
                     checked={commentInternal}
                     onChange={(e) => setCommentInternal(e.target.checked)}
                   />
-                  Nota interna (solo técnicos)
+                  <Lock className="h-3 w-3 text-amber-600" />
+                  Nota interna privada (solo agentes)
                 </label>
                 <button
                   type="button"
                   onClick={handleAddComment}
-                  className="cursor-pointer rounded-full border border-slate-200 px-3.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                  className={`cursor-pointer rounded-full px-3.5 py-1 text-[11px] font-semibold ${
+                    commentInternal
+                      ? "bg-amber-600 text-white hover:bg-amber-700"
+                      : "bg-slate-900 text-white hover:bg-slate-800"
+                  }`}
                 >
-                  Agregar Nota
+                  {commentInternal ? "Guardar nota interna" : "Enviar respuesta pública"}
                 </button>
               </div>
             </div>

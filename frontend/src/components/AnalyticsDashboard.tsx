@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BarChart3, Download, Mail } from "lucide-react";
+import { BarChart3, Download, Mail, Star } from "lucide-react";
 
 interface AnalyticsData {
   summary: {
@@ -9,6 +9,16 @@ interface AnalyticsData {
     avg_active_handling_minutes: number;
     first_contact_resolution_pct: number;
     avg_utilization_pct: number;
+    total_worklog_minutes?: number;
+    csat_avg?: number | null;
+    csat_satisfaction_pct?: number | null;
+  };
+  csat?: {
+    scale_max: number;
+    responses_count: number;
+    avg_score: number | null;
+    satisfaction_pct: number | null;
+    distribution: Record<string, number>;
   };
   sla_flags_breakdown: {
     green: number;
@@ -23,6 +33,8 @@ interface AnalyticsData {
     open_workload: number;
     closed_or_resolved: number;
     active_hours: number;
+    worklog_minutes?: number;
+    csat_avg?: number | null;
     utilization_pct: number;
     sla_compliance_pct: number;
   }>;
@@ -122,19 +134,66 @@ export function AnalyticsDashboard({
       </div>
 
       {/* Numeric KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {[
           { label: "Cumplimiento SLA", value: `${s.sla_compliance_pct}%` },
           { label: "Utilización Técnicos", value: `${s.avg_utilization_pct}%` },
           { label: "Eficiencia (Asignación)", value: `${s.avg_time_to_assign_minutes} min` },
           { label: "Resolución Sin Reapertura", value: `${s.first_contact_resolution_pct}%` },
+          {
+            label: "Satisfacción CSAT",
+            value:
+              data.csat && data.csat.avg_score !== null
+                ? `${data.csat.avg_score}/${data.csat.scale_max} (${data.csat.satisfaction_pct ?? 0}%)`
+                : "Sin encuestas",
+          },
         ].map((k) => (
           <div key={k.label} className="rounded-2xl border border-slate-200 bg-white p-5">
             <p className="text-xs font-medium text-slate-500">{k.label}</p>
-            <p className="mt-2 text-2xl font-bold text-slate-900">{k.value}</p>
+            <p className="mt-2 text-xl font-bold text-slate-900">{k.value}</p>
           </div>
         ))}
       </div>
+
+      {/* CSAT Distribution (Phase 5) */}
+      {data.csat && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5">
+          <div className="mb-3 flex items-center justify-between">
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+              <Star className="h-4 w-4 text-amber-500" />
+              Resultados Encuesta de Satisfacción CSAT (Escala 1–{data.csat.scale_max})
+            </span>
+            <span className="text-xs text-slate-500">
+              {data.csat.responses_count} respuesta(s) · Tiempo worklog total:{" "}
+              {s.total_worklog_minutes ?? 0} min
+            </span>
+          </div>
+          {data.csat.responses_count === 0 ? (
+            <p className="text-xs text-slate-400">
+              Aún no se han recibido encuestas de satisfacción en este periodo.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {Object.entries(data.csat.distribution).map(([scoreKey, count]) => {
+                const maxC = Math.max(1, ...Object.values(data.csat?.distribution ?? { "1": 1 }));
+                const pct = Math.round((count / maxC) * 100);
+                return (
+                  <div key={scoreKey} className="flex items-center gap-3 text-xs">
+                    <span className="w-20 font-medium text-slate-600">{scoreKey} ★</span>
+                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full rounded-full bg-amber-400"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <span className="w-8 text-right font-semibold text-slate-900">{count}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Visual Chart: SLA Semáforo */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5">

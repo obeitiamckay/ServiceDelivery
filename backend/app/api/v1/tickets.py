@@ -13,6 +13,7 @@ from app.db.models import (
     CatalogSchedule,
     LifecycleAuditEvent,
     MediaObject,
+    Role,
     SupportGroup,
     SystemSetting,
     Ticket,
@@ -22,6 +23,7 @@ from app.db.models import (
     TicketStatus,
     TicketTransitionLog,
     User,
+    UserCatalogRole,
 )
 from app.db.session import get_db
 from app.services.assignment_service import (
@@ -166,6 +168,11 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         "assignee_name": assignee_name,
         "assignment_method": ticket.assignment_method,
         "assignment_rule_id": str(ticket.assignment_rule_id) if ticket.assignment_rule_id else None,
+        "parent_ticket_id": str(ticket.parent_ticket_id) if ticket.parent_ticket_id else None,
+        "merged_into_ticket_id": (
+            str(ticket.merged_into_ticket_id) if ticket.merged_into_ticket_id else None
+        ),
+        "worklog_total_minutes": ticket.worklog_total_minutes,
         "approver_id": str(ticket.approver_id) if ticket.approver_id else None,
         "client_ip": ticket.client_ip,
         "device_name": ticket.device_name,
@@ -343,6 +350,22 @@ def create_ticket(
     return _serialize_ticket(ticket, db=db)
 
 
+def _user_can_view_internal_notes(db: Session, catalog_id: uuid.UUID, user: User) -> bool:
+    role_codes = set(
+        db.scalars(
+            select(Role.code)
+            .join(UserCatalogRole, UserCatalogRole.role_id == Role.id)
+            .where(
+                UserCatalogRole.user_id == user.id,
+                (UserCatalogRole.catalog_id == catalog_id) | (UserCatalogRole.catalog_id.is_(None)),
+            )
+        )
+    )
+    if not role_codes:
+        return False
+    return bool(role_codes - {"end_user"})
+
+
 @router.get("/tickets/{ticket_id}")
 def get_ticket_detail(
     ticket_id: uuid.UUID,
@@ -353,6 +376,7 @@ def get_ticket_detail(
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
 
+    can_see_internal = _user_can_view_internal_notes(db, ticket.catalog_id, current_user)
     timeline = list(
         db.scalars(
             select(LifecycleAuditEvent)
@@ -377,13 +401,14 @@ def get_ticket_detail(
             .order_by(TicketEscalationLog.occurred_at.asc())
         )
     )
-    comments = list(
-        db.scalars(
-            select(TicketComment)
-            .where(TicketComment.ticket_id == ticket.id)
-            .order_by(TicketComment.created_at.asc())
-        )
+    comment_stmt = (
+        select(TicketComment, User)
+        .join(User, User.id == TicketComment.author_id)
+        .where(TicketComment.ticket_id == ticket.id)
     )
+    if not can_see_internal:
+        comment_stmt = comment_stmt.where(TicketComment.is_internal.is_(False))
+    comment_rows = db.execute(comment_stmt.order_by(TicketComment.created_at.asc())).all()
     attachments = list(
         db.execute(
             select(TicketAttachment, MediaObject)
@@ -393,6 +418,7 @@ def get_ticket_detail(
     )
 
     data = _serialize_ticket(ticket, db=db)
+    data["can_view_internal_notes"] = can_see_internal
     data["available_transitions"] = TicketService(db).get_available_transitions(
         ticket, current_user
     )
@@ -415,11 +441,12 @@ def get_ticket_detail(
         {
             "id": str(c.id),
             "author_id": str(c.author_id),
+            "author_name": u.display_name,
             "body": c.body,
             "is_internal": c.is_internal,
             "created_at": c.created_at.isoformat(),
         }
-        for c in comments
+        for c, u in comment_rows
     ]
     data["attachments"] = [
         {
@@ -728,6 +755,11 @@ def add_comment(
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    if payload.is_internal and not _user_can_view_internal_notes(db, ticket.catalog_id, current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo los agentes pueden crear notas internas privadas",
+        )
     comment = TicketComment(
         ticket_id=ticket.id,
         author_id=current_user.id,
@@ -749,7 +781,12 @@ def add_comment(
         )
     )
     db.commit()
-    return {"id": str(comment.id), "body": comment.body, "is_internal": comment.is_internal}
+    return {
+        "id": str(comment.id),
+        "author_name": current_user.display_name,
+        "body": comment.body,
+        "is_internal": comment.is_internal,
+    }
 
 
 @router.post("/tickets/{ticket_id}/attachments", status_code=status.HTTP_201_CREATED)
