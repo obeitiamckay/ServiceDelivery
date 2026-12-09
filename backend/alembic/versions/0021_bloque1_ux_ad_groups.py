@@ -76,11 +76,9 @@ def upgrade() -> None:
     )
     #    - Clean legacy dev :5173 port in system_settings.base_url
     op.execute(
-        """
-        UPDATE system_settings
-        SET base_url = 'https://service.mayszl.com'
-        WHERE base_url LIKE '%:5173%'
-        """
+        sa.text(
+            "UPDATE system_settings SET base_url = :new_url WHERE base_url LIKE :legacy_pat"
+        ).bindparams(new_url="https://service.mayszl.com", legacy_pat="%:5173%")
     )
 
 
