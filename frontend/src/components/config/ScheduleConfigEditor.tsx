@@ -17,6 +17,7 @@ interface ScheduleResponse {
   timezone: string;
   weekly_hours: Record<string, DayConfig>;
   holidays: HolidayItem[];
+  daily_work_hours?: number;
   configured: boolean;
 }
 
@@ -63,6 +64,7 @@ const DEFAULT_HOURS: Record<string, DayConfig> = {
 
 export function ScheduleConfigEditor({ catalogId, token, onSaved }: ScheduleConfigEditorProps) {
   const [timezone, setTimezone] = useState("America/Panama");
+  const [dailyWorkHours, setDailyWorkHours] = useState<number>(7.5);
   const [weeklyHours, setWeeklyHours] = useState<Record<string, DayConfig>>(DEFAULT_HOURS);
   const [holidays, setHolidays] = useState<HolidayItem[]>([]);
   const [newHolidayDate, setNewHolidayDate] = useState("");
@@ -77,6 +79,7 @@ export function ScheduleConfigEditor({ catalogId, token, onSaved }: ScheduleConf
     apiFetch<ScheduleResponse>(`/api/v1/catalogs/${catalogId}/schedule`, token)
       .then((res) => {
         setTimezone(res.timezone || "America/Panama");
+        setDailyWorkHours(res.daily_work_hours ?? 7.5);
         setWeeklyHours({ ...DEFAULT_HOURS, ...(res.weekly_hours || {}) });
         setHolidays(res.holidays || []);
       })
@@ -125,6 +128,7 @@ export function ScheduleConfigEditor({ catalogId, token, onSaved }: ScheduleConf
           timezone,
           weekly_hours: weeklyHours,
           holidays,
+          daily_work_hours: dailyWorkHours,
         }),
       });
       // Sync default SLA policy calendar mode if one exists
@@ -170,7 +174,7 @@ export function ScheduleConfigEditor({ catalogId, token, onSaved }: ScheduleConf
         </div>
       )}
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-3">
         <div>
           <label className="mb-1 block text-xs font-medium text-slate-600">
             Zona horaria del catálogo
@@ -186,6 +190,24 @@ export function ScheduleConfigEditor({ catalogId, token, onSaved }: ScheduleConf
               </option>
             ))}
           </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-slate-600">
+            Jornada laboral neta para KPIs (horas/día)
+          </label>
+          <input
+            type="number"
+            min={1}
+            max={24}
+            step={0.5}
+            value={dailyWorkHours}
+            onChange={(e) => setDailyWorkHours(Math.max(0.5, Number(e.target.value) || 7.5))}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+          />
+          <p className="mt-1 text-[11px] text-slate-400">
+            Base diaria (por defecto 7.5 h) para Utilización y Carga de Trabajo.
+          </p>
         </div>
 
         <div>

@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -167,6 +167,7 @@ class CatalogSchedule(Base):
     )
     weekly_hours: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     holidays: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
+    daily_work_hours: Mapped[float] = mapped_column(Float, nullable=False, default=7.5)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )

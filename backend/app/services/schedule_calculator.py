@@ -68,3 +68,41 @@ def compute_sla_seconds(
     if calendar_mode == "24x7":
         return max(0, int((end_dt - start_dt).total_seconds()))
     return compute_working_seconds(start_dt, end_dt, schedule)
+
+
+def count_working_days(
+    start_dt: datetime,
+    end_dt: datetime,
+    schedule: CatalogSchedule | None,
+) -> int:
+    """Counts enabled working days (excluding holidays) between start_dt and end_dt inclusive."""
+    if end_dt < start_dt:
+        return 1
+    tz = ZoneInfo((schedule.timezone if schedule and schedule.timezone else "UTC"))
+    start_day = start_dt.astimezone(tz).date()
+    end_day = end_dt.astimezone(tz).date()
+
+    holiday_dates: set[date] = set()
+    if schedule is not None:
+        for h in schedule.holidays or []:
+            if isinstance(h, dict) and h.get("date"):
+                try:
+                    holiday_dates.add(date.fromisoformat(str(h["date"])))
+                except ValueError:
+                    pass
+
+    weekly: dict[str, Any] = (schedule.weekly_hours or {}) if schedule is not None else {}
+    working_days = 0
+    current = start_day
+    while current <= end_day:
+        if current not in holiday_dates:
+            if schedule is None or not weekly:
+                if current.weekday() < 5:
+                    working_days += 1
+            else:
+                cfg = weekly.get(WEEKDAY_KEYS[current.weekday()])
+                if isinstance(cfg, dict) and cfg.get("enabled"):
+                    working_days += 1
+        current += timedelta(days=1)
+
+    return max(1, working_days)

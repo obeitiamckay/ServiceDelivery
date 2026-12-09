@@ -215,6 +215,7 @@ class ParameterizationService:
         timezone: str,
         weekly_hours: dict[str, Any],
         holidays: list[dict[str, Any]],
+        daily_work_hours: float | None = None,
     ) -> CatalogSchedule:
         self.get_catalog(catalog_id)
         for day, cfg in weekly_hours.items():
@@ -222,6 +223,8 @@ class ParameterizationService:
                 raise ValueError(
                     f"Horario inválido para '{day}': la hora de inicio debe ser menor a la de fin"
                 )
+        if daily_work_hours is not None and (daily_work_hours <= 0 or daily_work_hours > 24):
+            raise ValueError("La jornada laboral diaria debe ser mayor a 0 y menor o igual a 24 horas")
 
         schedule = self.db.scalar(
             select(CatalogSchedule).where(CatalogSchedule.catalog_id == catalog_id)
@@ -232,12 +235,15 @@ class ParameterizationService:
                 timezone=timezone,
                 weekly_hours=weekly_hours,
                 holidays=holidays,
+                daily_work_hours=float(daily_work_hours) if daily_work_hours is not None else 7.5,
             )
             self.db.add(schedule)
         else:
             schedule.timezone = timezone
             schedule.weekly_hours = weekly_hours
             schedule.holidays = holidays
+            if daily_work_hours is not None:
+                schedule.daily_work_hours = float(daily_work_hours)
         self.db.flush()
         return schedule
 

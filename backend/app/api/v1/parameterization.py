@@ -48,6 +48,7 @@ class ScheduleUpsert(BaseModel):
     timezone: str = "America/Mexico_City"
     weekly_hours: dict[str, Any] = Field(default_factory=lambda: DEFAULT_WEEKLY_HOURS)
     holidays: list[dict[str, Any]] = Field(default_factory=list)
+    daily_work_hours: float = Field(default=7.5, gt=0, le=24)
 
 
 class StatusCreate(BaseModel):
@@ -244,6 +245,7 @@ def get_schedule(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[s
             "timezone": "America/Mexico_City",
             "weekly_hours": DEFAULT_WEEKLY_HOURS,
             "holidays": [],
+            "daily_work_hours": 7.5,
             "configured": False,
         }
     return {
@@ -251,6 +253,7 @@ def get_schedule(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> dict[s
         "timezone": sched.timezone,
         "weekly_hours": sched.weekly_hours,
         "holidays": sched.holidays,
+        "daily_work_hours": float(getattr(sched, "daily_work_hours", 7.5) or 7.5),
         "configured": True,
     }
 
@@ -279,6 +282,7 @@ def upsert_schedule(
             timezone=payload.timezone,
             weekly_hours=payload.weekly_hours,
             holidays=payload.holidays,
+            daily_work_hours=payload.daily_work_hours,
         )
         ConfigAuditService(db).record(
             section="schedule",
@@ -292,8 +296,9 @@ def upsert_schedule(
                 "timezone": sched.timezone,
                 "weekly_hours": sched.weekly_hours,
                 "holidays_count": len(sched.holidays or []),
+                "daily_work_hours": sched.daily_work_hours,
             },
-            summary=f"Horario laboral actualizado ({sched.timezone}, {len(sched.holidays or [])} feriados)",
+            summary=f"Horario laboral actualizado ({sched.timezone}, {sched.daily_work_hours}h/día, {len(sched.holidays or [])} feriados)",
         )
         db.commit()
     except ParameterizationNotFoundError as exc:
