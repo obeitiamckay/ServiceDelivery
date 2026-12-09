@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.security import get_current_user, hash_password, require_permission
 from app.db.models import (
     AdDomain,
+    AssignmentRule,
     EmailChannel,
     EmailTemplate,
     EscalationRule,
@@ -24,6 +25,7 @@ from app.db.models import (
     UserCatalogRole,
 )
 from app.db.session import get_db
+from app.services.assignment_service import simulate_assignment
 from app.services.config_audit_service import ConfigAuditService
 from app.services.email_service import EmailService
 from app.services.rbac_service import ALL_PERMISSIONS, RbacService, TechnicianLimitReachedError
@@ -1820,3 +1822,216 @@ def delete_escalation_rule(
     )
     db.commit()
     return {"deleted": True, "id": str(rule_id)}
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: Assignment Business Rules (Category / Service / Site / Requester)
+# ---------------------------------------------------------------------------
+
+
+class AssignmentRuleCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=150)
+    description: str | None = None
+    apply_order: int = 100
+    is_active: bool = True
+    match_ticket_types: list[str] = Field(default_factory=list)
+    match_category_ids: list[str] = Field(default_factory=list)
+    match_service_item_ids: list[str] = Field(default_factory=list)
+    match_locations: list[str] = Field(default_factory=list)
+    match_departments: list[str] = Field(default_factory=list)
+    match_requester_ids: list[str] = Field(default_factory=list)
+    match_vip_only: bool = False
+    target_group_id: uuid.UUID | None = None
+    target_assignee_id: uuid.UUID | None = None
+    assignment_mode_override: Literal["manual", "round_robin", "least_loaded"] | None = None
+    auto_transition_on_assign: bool = False
+
+
+class AssignmentRuleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    description: str | None = None
+    apply_order: int | None = None
+    is_active: bool | None = None
+    match_ticket_types: list[str] | None = None
+    match_category_ids: list[str] | None = None
+    match_service_item_ids: list[str] | None = None
+    match_locations: list[str] | None = None
+    match_departments: list[str] | None = None
+    match_requester_ids: list[str] | None = None
+    match_vip_only: bool | None = None
+    target_group_id: uuid.UUID | None = None
+    target_assignee_id: uuid.UUID | None = None
+    assignment_mode_override: Literal["manual", "round_robin", "least_loaded"] | None = None
+    auto_transition_on_assign: bool | None = None
+
+
+class AssignmentRuleTestRequest(BaseModel):
+    ticket_type: Literal["incidente", "solicitud"] = "incidente"
+    category_id: uuid.UUID | None = None
+    service_item_id: uuid.UUID | None = None
+    requester_id: uuid.UUID | None = None
+    location: str | None = None
+    department: str | None = None
+    is_vip: bool = False
+
+
+def _serialize_assignment_rule(db: Session, r: AssignmentRule) -> dict[str, Any]:
+    grp_name = None
+    if r.target_group_id:
+        grp = db.scalar(select(SupportGroup).where(SupportGroup.id == r.target_group_id))
+        grp_name = grp.name if grp else None
+    assignee_name = None
+    if r.target_assignee_id:
+        usr = db.scalar(select(User).where(User.id == r.target_assignee_id))
+        assignee_name = usr.display_name if usr else None
+    return {
+        "id": str(r.id),
+        "catalog_id": str(r.catalog_id),
+        "name": r.name,
+        "description": r.description,
+        "apply_order": r.apply_order,
+        "is_active": r.is_active,
+        "match_ticket_types": r.match_ticket_types or [],
+        "match_category_ids": r.match_category_ids or [],
+        "match_service_item_ids": r.match_service_item_ids or [],
+        "match_locations": r.match_locations or [],
+        "match_departments": r.match_departments or [],
+        "match_requester_ids": r.match_requester_ids or [],
+        "match_vip_only": r.match_vip_only,
+        "target_group_id": str(r.target_group_id) if r.target_group_id else None,
+        "target_group_name": grp_name,
+        "target_assignee_id": str(r.target_assignee_id) if r.target_assignee_id else None,
+        "target_assignee_name": assignee_name,
+        "assignment_mode_override": r.assignment_mode_override,
+        "auto_transition_on_assign": r.auto_transition_on_assign,
+    }
+
+
+@router.get("/catalogs/{catalog_id}/assignment-rules")
+def list_assignment_rules(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(AssignmentRule)
+            .where(AssignmentRule.catalog_id == catalog_id)
+            .order_by(AssignmentRule.apply_order.asc(), AssignmentRule.created_at.asc())
+        )
+    )
+    return [_serialize_assignment_rule(db, r) for r in rows]
+
+
+@router.post("/catalogs/{catalog_id}/assignment-rules", status_code=status.HTTP_201_CREATED)
+def create_assignment_rule(
+    catalog_id: uuid.UUID,
+    payload: AssignmentRuleCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    if payload.target_group_id is None and payload.target_assignee_id is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Debes especificar un grupo destino o un agente destino",
+        )
+    rule = AssignmentRule(catalog_id=catalog_id, **payload.model_dump())
+    db.add(rule)
+    db.flush()
+    after = _serialize_assignment_rule(db, rule)
+    ConfigAuditService(db).record(
+        section="groups_agents",
+        entity_type="assignment_rule",
+        entity_id=rule.id,
+        catalog_id=catalog_id,
+        action="create",
+        actor=current_user,
+        after_value=after,
+        summary=f"Regla de asignación '{rule.name}' creada (orden {rule.apply_order})",
+    )
+    db.commit()
+    return after
+
+
+@router.patch("/catalogs/{catalog_id}/assignment-rules/{rule_id}")
+def update_assignment_rule(
+    catalog_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    payload: AssignmentRuleUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    rule = db.scalar(
+        select(AssignmentRule).where(
+            AssignmentRule.catalog_id == catalog_id, AssignmentRule.id == rule_id
+        )
+    )
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Regla de asignación no encontrada")
+    before = _serialize_assignment_rule(db, rule)
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(rule, k, v)
+    after = _serialize_assignment_rule(db, rule)
+    ConfigAuditService(db).record(
+        section="groups_agents",
+        entity_type="assignment_rule",
+        entity_id=rule.id,
+        catalog_id=catalog_id,
+        action="update",
+        actor=current_user,
+        before_value=before,
+        after_value=after,
+        summary=f"Regla de asignación '{rule.name}' actualizada",
+    )
+    db.commit()
+    return after
+
+
+@router.delete("/catalogs/{catalog_id}/assignment-rules/{rule_id}")
+def delete_assignment_rule(
+    catalog_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    rule = db.scalar(
+        select(AssignmentRule).where(
+            AssignmentRule.catalog_id == catalog_id, AssignmentRule.id == rule_id
+        )
+    )
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Regla de asignación no encontrada")
+    before = _serialize_assignment_rule(db, rule)
+    db.delete(rule)
+    ConfigAuditService(db).record(
+        section="groups_agents",
+        entity_type="assignment_rule",
+        entity_id=rule_id,
+        catalog_id=catalog_id,
+        action="delete",
+        actor=current_user,
+        before_value=before,
+        summary=f"Regla de asignación '{rule.name}' eliminada",
+    )
+    db.commit()
+    return {"deleted": True, "id": str(rule_id)}
+
+
+@router.post("/catalogs/{catalog_id}/assignment-rules/test")
+def test_assignment_rules(
+    catalog_id: uuid.UUID,
+    payload: AssignmentRuleTestRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    return simulate_assignment(
+        db,
+        catalog_id=catalog_id,
+        ticket_type=payload.ticket_type,
+        category_id=payload.category_id,
+        service_item_id=payload.service_item_id,
+        requester_id=payload.requester_id,
+        location=payload.location,
+        department=payload.department,
+        is_vip=payload.is_vip,
+    )

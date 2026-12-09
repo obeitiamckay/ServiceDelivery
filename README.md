@@ -39,6 +39,12 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 - **Reloj dual Respuesta vs Resolución:** cada ticket mide y muestra de forma independiente el **SLA de Respuesta** (detenido en la primera respuesta pública/asignación) y el **SLA de Resolución**, con advertencias configurables (`warning_threshold_pct`) y vencimientos.
 - **Escalamiento L1/L2/L3 (`escalation_rules` y `ticket_escalation_logs`):** soporta escalamiento funcional (cambio a otro grupo/nivel L1→L2→L3) y jerárquico (notificación a supervisor), tanto automático (por advertencia/vencimiento de SLA de respuesta/resolución o tiempo en estado) como manual (`POST /api/v1/tickets/{id}/escalate`).
 
+## Colas y asignación automática (Fase 3)
+
+- **Vista de colas por grupo (`GET /api/v1/catalogs/{id}/queues`):** cada grupo/cola muestra tickets abiertos, sin asignar, SLA vencidos y la carga abierta actual de cada agente, con filtros combinables en `GET /api/v1/catalogs/{id}/tickets` (`support_group_id`, `assignee_id`, `only_open`).
+- **Asignación automática por cola (`support_groups.assignment_mode`):** configurable en vivo por grupo entre `manual`, `round_robin` (cursor persistente en PostgreSQL con bloqueo `SELECT ... FOR UPDATE`, seguro con múltiples workers) y `least_loaded` (agente activo con menos tickets abiertos). Siempre queda disponible la asignación manual (`POST /api/v1/tickets/{id}/assign`) y la auto-asignación bajo demanda (`POST /api/v1/tickets/{id}/auto-assign`).
+- **Reglas de negocio de asignación (`assignment_rules`):** editables desde Administración (`/api/v1/catalogs/{id}/assignment-rules`, con simulador `POST /assignment-rules/test` y bitácora en `config_audit_logs`), evaluadas por orden de prioridad (`apply_order`) según tipo de ticket, categoría/subcategoría (con herencia de categoría padre), servicio del catálogo, sitio/ubicación, departamento, solicitante o bandera VIP → grupo destino y/o agente directo.
+
 ## Despliegue y actualización en Rocky Linux 10
 
 ### Instalación inicial

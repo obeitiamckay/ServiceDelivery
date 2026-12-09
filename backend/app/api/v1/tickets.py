@@ -24,6 +24,11 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
+from app.services.assignment_service import (
+    _terminal_status_codes,
+    auto_assign_ticket,
+    get_queue_summary,
+)
 from app.services.automation_service import AutomationService
 from app.services.config_audit_service import ConfigAuditService
 from app.services.media_storage import MediaStorageService, MediaTooLargeError
@@ -62,7 +67,13 @@ class TicketEscalateRequest(BaseModel):
 
 
 class TicketAssignRequest(BaseModel):
-    assignee_id: uuid.UUID
+    assignee_id: uuid.UUID | None = None
+    support_group_id: uuid.UUID | None = None
+
+
+class TicketAutoAssignRequest(BaseModel):
+    support_group_id: uuid.UUID | None = None
+    mode_override: Literal["round_robin", "least_loaded"] | None = None
 
 
 class TicketTransitionRequest(BaseModel):
@@ -114,6 +125,7 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
     status_cfg = None
     schedule = None
     group_name = None
+    assignee_name = None
     if db is not None:
         sys_settings = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
         if sys_settings:
@@ -130,6 +142,9 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         if ticket.support_group_id is not None:
             grp = db.scalar(select(SupportGroup).where(SupportGroup.id == ticket.support_group_id))
             group_name = grp.name if grp else None
+        if ticket.assignee_id is not None:
+            usr = db.scalar(select(User).where(User.id == ticket.assignee_id))
+            assignee_name = usr.display_name if usr else None
     return {
         "id": str(ticket.id),
         "catalog_id": str(ticket.catalog_id),
@@ -148,6 +163,9 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         "support_level": ticket.support_level,
         "requester_id": str(ticket.requester_id),
         "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
+        "assignee_name": assignee_name,
+        "assignment_method": ticket.assignment_method,
+        "assignment_rule_id": str(ticket.assignment_rule_id) if ticket.assignment_rule_id else None,
         "approver_id": str(ticket.approver_id) if ticket.approver_id else None,
         "client_ip": ticket.client_ip,
         "device_name": ticket.device_name,
@@ -247,19 +265,51 @@ def get_client_context(
     }
 
 
-@router.get("/catalogs/{catalog_id}/tickets")
-def list_tickets(
+@router.get("/catalogs/{catalog_id}/queues")
+def list_catalog_queues(
     catalog_id: uuid.UUID,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    return get_queue_summary(db, catalog_id, current_user=current_user)
+
+
+@router.get("/catalogs/{catalog_id}/tickets")
+def list_tickets(
+    catalog_id: uuid.UUID,
+    support_group_id: str | None = None,
+    assignee_id: str | None = None,
+    status_code: str | None = None,
+    only_open: bool = False,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    tickets = list(
-        db.scalars(
-            select(Ticket)
-            .where(Ticket.catalog_id == catalog_id)
-            .order_by(Ticket.created_at.desc())
-        )
-    )
+    stmt = select(Ticket).where(Ticket.catalog_id == catalog_id)
+    if support_group_id and support_group_id != "all":
+        if support_group_id == "unassigned":
+            stmt = stmt.where(Ticket.support_group_id.is_(None))
+        else:
+            try:
+                stmt = stmt.where(Ticket.support_group_id == uuid.UUID(support_group_id))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="support_group_id inválido") from exc
+    if assignee_id and assignee_id != "all":
+        if assignee_id == "unassigned":
+            stmt = stmt.where(Ticket.assignee_id.is_(None))
+        elif assignee_id == "me":
+            stmt = stmt.where(Ticket.assignee_id == current_user.id)
+        else:
+            try:
+                stmt = stmt.where(Ticket.assignee_id == uuid.UUID(assignee_id))
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="assignee_id inválido") from exc
+    if status_code:
+        stmt = stmt.where(Ticket.status_code == status_code)
+    if only_open:
+        terminal = _terminal_status_codes(db, catalog_id)
+        stmt = stmt.where(Ticket.status_code.notin_(terminal))
+
+    tickets = list(db.scalars(stmt.order_by(Ticket.created_at.desc())))
     return [_serialize_ticket(t, db=db) for t in tickets]
 
 
@@ -395,10 +445,45 @@ def assign_ticket(
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    if payload.assignee_id is None and payload.support_group_id is None:
+        raise HTTPException(
+            status_code=422, detail="Debes indicar un agente o un grupo de soporte"
+        )
     svc = TicketService(db)
-    updated = svc.assign_ticket(ticket, assignee_id=payload.assignee_id, actor=current_user)
+    updated = svc.assign_ticket(
+        ticket,
+        assignee_id=payload.assignee_id,
+        support_group_id=payload.support_group_id,
+        actor=current_user,
+    )
     db.commit()
-    return _serialize_ticket(updated)
+    return _serialize_ticket(updated, db=db)
+
+
+@router.post("/tickets/{ticket_id}/auto-assign")
+def trigger_auto_assign_ticket(
+    ticket_id: uuid.UUID,
+    payload: TicketAutoAssignRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.assign")),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    requester = db.scalar(select(User).where(User.id == ticket.requester_id))
+    req = payload or TicketAutoAssignRequest()
+    result = auto_assign_ticket(
+        db,
+        ticket,
+        requester,
+        actor=current_user,
+        force_group_id=req.support_group_id,
+        mode_override=req.mode_override,
+    )
+    db.commit()
+    data = _serialize_ticket(ticket, db=db)
+    data["auto_assign_result"] = result
+    return data
 
 
 @router.get("/tickets/{ticket_id}/available-transitions")

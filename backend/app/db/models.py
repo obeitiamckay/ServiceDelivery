@@ -518,6 +518,13 @@ class Ticket(Base):
     last_escalated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    assignment_rule_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("assignment_rules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    assignment_method: Mapped[str | None] = mapped_column(String(24), nullable=True)
     sla_paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sla_paused_total_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     excluded_from_stats: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -1042,6 +1049,10 @@ class SupportGroup(Base):
     assignment_mode: Mapped[str] = mapped_column(
         String(24), nullable=False, default="manual"
     )  # 'manual' | 'round_robin' | 'least_loaded'
+    round_robin_cursor: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_assigned_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -1187,6 +1198,41 @@ class TicketEscalationLog(Base):
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )
+
+
+class AssignmentRule(Base):
+    """Configurable business rule routing tickets by category, service, site, or requester."""
+
+    __tablename__ = "assignment_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    apply_order: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    match_ticket_types: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_category_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_service_item_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_locations: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_departments: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_requester_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_vip_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    target_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    target_assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    assignment_mode_override: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    auto_transition_on_assign: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
 
 
 

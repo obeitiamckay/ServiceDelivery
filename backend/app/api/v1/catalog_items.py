@@ -302,7 +302,7 @@ def request_catalog_item(
             }
 
     db.commit()
-    res = _serialize_ticket(ticket)
+    res = _serialize_ticket(ticket, db=db)
     res["approval"] = approval_info
     return res
 

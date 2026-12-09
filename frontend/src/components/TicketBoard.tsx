@@ -9,7 +9,9 @@ import {
   PauseCircle,
   Plus,
   RotateCcw,
+  Sparkles,
   Upload,
+  Users,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 
@@ -106,6 +108,8 @@ interface TicketItem {
   urgency?: "critica" | "moderada" | "nula" | null;
   category_id?: string | null;
   assignee_id?: string | null;
+  assignee_name?: string | null;
+  assignment_method?: string | null;
   support_group_id?: string | null;
   support_group_name?: string | null;
   support_level?: string;
@@ -141,6 +145,40 @@ interface TicketDetail extends TicketItem {
   transition_history?: TransitionLogItem[];
   escalation_history?: EscalationLogItem[];
 }
+
+interface QueueSummaryGroup {
+  id: string;
+  code: string;
+  name: string;
+  support_level: string;
+  assignment_mode: "manual" | "round_robin" | "least_loaded";
+  open_count: number;
+  unassigned_count: number;
+  breached_count: number;
+  member_count: number;
+  members: Array<{
+    user_id: string;
+    upn: string;
+    display_name: string;
+    is_lead: boolean;
+    is_active: boolean;
+    open_tickets: number;
+  }>;
+}
+
+interface QueueSummaryResponse {
+  total_open_count: number;
+  unassigned_group_open_count: number;
+  my_open_count: number;
+  queues: QueueSummaryGroup[];
+}
+
+const ASSIGNMENT_METHOD_LABELS: Record<string, string> = {
+  manual: "Manual",
+  round_robin: "Round-Robin",
+  least_loaded: "Menor carga",
+  rule_direct: "Regla directa",
+};
 
 const FLAG_STYLES: Record<SlaFlag["flag"], string> = {
   green: "bg-emerald-50 text-emerald-700 border-emerald-200",
@@ -182,7 +220,12 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   const [availableTransitions, setAvailableTransitions] = useState<AvailableTransition[]>([]);
   const [transitionHistory, setTransitionHistory] = useState<TransitionLogItem[]>([]);
   const [escalationHistory, setEscalationHistory] = useState<EscalationLogItem[]>([]);
-  const [groups, setGroups] = useState<Array<{ id: string; name: string; support_level: string }>>([]);
+  const [groups, setGroups] = useState<
+    Array<{ id: string; name: string; support_level: string; assignment_mode?: string }>
+  >([]);
+  const [queueSummary, setQueueSummary] = useState<QueueSummaryResponse | null>(null);
+  const [activeQueueFilter, setActiveQueueFilter] = useState<string>("all"); // 'all' | 'mine' | 'unassigned' | groupId
+  const [onlyOpenFilter, setOnlyOpenFilter] = useState(false);
 
   // Manual escalation state (Phase 2)
   const [showEscalate, setShowEscalate] = useState(false);
@@ -199,6 +242,7 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   const [transitionBusy, setTransitionBusy] = useState(false);
 
   const [assigneeId, setAssigneeId] = useState("");
+  const [assignGroupId, setAssignGroupId] = useState("");
   const [commentBody, setCommentBody] = useState("");
   const [commentInternal, setCommentInternal] = useState(false);
 
@@ -207,10 +251,12 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   const [triageUrgency, setTriageUrgency] = useState<"critica" | "moderada" | "nula">("moderada");
   const [triageMsg, setTriageMsg] = useState<string | null>(null);
 
-  // 4-field simple form
+  // Create ticket form
   const [ticketType, setTicketType] = useState<"incidente" | "solicitud">("incidente");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [createCategoryId, setCreateCategoryId] = useState("");
+  const [createGroupId, setCreateGroupId] = useState("");
   const [file, setFile] = useState<File | null>(null);
 
   const statusNameMap = new Map(statuses.map((s) => [s.code, s.name]));
@@ -220,6 +266,7 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       .then((detail) => {
         setSelected(detail);
         setAssigneeId(detail.assignee_id ?? "");
+        setAssignGroupId(detail.support_group_id ?? "");
         setComments(detail.comments ?? []);
         setAvailableTransitions(detail.available_transitions ?? []);
         setTransitionHistory(detail.transition_history ?? []);
@@ -228,22 +275,49 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       .catch(() => null);
   };
 
-  const loadTickets = () => {
-    apiFetch<TicketItem[]>(`/api/v1/catalogs/${catalogId}/tickets`, token)
+  const loadQueues = () => {
+    apiFetch<QueueSummaryResponse>(`/api/v1/catalogs/${catalogId}/queues`, token)
+      .then(setQueueSummary)
+      .catch(() => null);
+  };
+
+  const loadTickets = (queueFilter = activeQueueFilter, onlyOpen = onlyOpenFilter) => {
+    const params = new URLSearchParams();
+    if (queueFilter === "mine") {
+      params.set("assignee_id", "me");
+    } else if (queueFilter === "unassigned") {
+      params.set("support_group_id", "unassigned");
+    } else if (queueFilter !== "all") {
+      params.set("support_group_id", queueFilter);
+    }
+    if (onlyOpen) {
+      params.set("only_open", "true");
+    }
+    const qs = params.toString();
+    const url = `/api/v1/catalogs/${catalogId}/tickets${qs ? `?${qs}` : ""}`;
+    apiFetch<TicketItem[]>(url, token)
       .then((rows) => {
         setTickets(rows);
         if (selected) {
           const updated = rows.find((r) => r.id === selected.id);
-          if (updated) setSelected(updated);
+          if (updated) {
+            setSelected(updated);
+          } else {
+            setSelected(rows[0] ?? null);
+          }
         } else if (rows.length > 0) {
           setSelected(rows[0]);
         }
       })
       .catch(() => null);
+    loadQueues();
   };
 
   useEffect(() => {
-    loadTickets();
+    loadTickets(activeQueueFilter, onlyOpenFilter);
+  }, [catalogId, token, activeQueueFilter, onlyOpenFilter]);
+
+  useEffect(() => {
     apiFetch<Array<{ id: string; name: string; parent_id: string | null }>>(
       `/api/v1/catalogs/${catalogId}/categories`,
       token
@@ -259,7 +333,7 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
     apiFetch<Array<{ id: string; upn: string; display_name: string }>>("/api/v1/rbac/users", token)
       .then(setUsers)
       .catch(() => null);
-    apiFetch<Array<{ id: string; name: string; support_level: string }>>(
+    apiFetch<Array<{ id: string; name: string; support_level: string; assignment_mode?: string }>>(
       `/api/v1/catalogs/${catalogId}/groups`,
       token
     )
@@ -289,6 +363,8 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
           ticket_type: ticketType,
           title: title.trim(),
           description: description.trim(),
+          category_id: createCategoryId || null,
+          support_group_id: createGroupId || null,
         }),
       });
       if (file) {
@@ -301,6 +377,8 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       }
       setTitle("");
       setDescription("");
+      setCreateCategoryId("");
+      setCreateGroupId("");
       setFile(null);
       setShowCreate(false);
       loadTickets();
@@ -331,17 +409,60 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   };
 
   const handleAssign = async () => {
-    if (!selected || !assigneeId) return;
+    if (!selected || (!assigneeId && !assignGroupId)) return;
     try {
       await apiFetch(`/api/v1/tickets/${selected.id}/assign`, token, {
         method: "POST",
-        body: JSON.stringify({ assignee_id: assigneeId }),
+        body: JSON.stringify({
+          assignee_id: assigneeId || null,
+          support_group_id: assignGroupId || null,
+        }),
       });
-      setTriageMsg("Ticket asignado al ingeniero.");
+      setTriageMsg("Asignación manual aplicada correctamente.");
       loadTickets();
       loadTicketDetail(selected.id);
     } catch (e) {
       setTriageMsg(e instanceof Error ? e.message : "Error al asignar ticket");
+    }
+  };
+
+  const handleAutoAssign = async () => {
+    if (!selected) return;
+    try {
+      const res = await apiFetch<
+        TicketItem & {
+          auto_assign_result?: {
+            assigned: boolean;
+            assignee_name?: string | null;
+            support_group_name?: string | null;
+            assignment_method?: string | null;
+          };
+        }
+      >(`/api/v1/tickets/${selected.id}/auto-assign`, token, {
+        method: "POST",
+        body: JSON.stringify({
+          support_group_id: assignGroupId || null,
+        }),
+      });
+      const r = res.auto_assign_result;
+      if (r?.assigned) {
+        const mLabel = r.assignment_method
+          ? ASSIGNMENT_METHOD_LABELS[r.assignment_method] ?? r.assignment_method
+          : "automático";
+        setTriageMsg(
+          `Auto-asignado (${mLabel})${r.support_group_name ? ` · Cola: ${r.support_group_name}` : ""}${
+            r.assignee_name ? ` · Agente: ${r.assignee_name}` : ""
+          }.`
+        );
+      } else {
+        setTriageMsg(
+          "Ninguna regla o estrategia automática asignó agente (verifica reglas o miembros de la cola)."
+        );
+      }
+      loadTickets();
+      loadTicketDetail(selected.id);
+    } catch (e) {
+      setTriageMsg(e instanceof Error ? e.message : "Error en asignación automática");
     }
   };
 
@@ -467,17 +588,136 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-slate-900">Cola de Tickets y Ciclo de Vida</h2>
-        <button
-          type="button"
-          onClick={() => setShowCreate(!showCreate)}
-          className="gradient-primary inline-flex cursor-pointer items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold text-white"
-        >
-          <Plus className="h-4 w-4" />
-          Nuevo Ticket (4 campos)
-        </button>
+        <div className="flex items-center gap-3">
+          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
+            <input
+              type="checkbox"
+              checked={onlyOpenFilter}
+              onChange={(e) => setOnlyOpenFilter(e.target.checked)}
+            />
+            Solo abiertos
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowCreate(!showCreate)}
+            className="gradient-primary inline-flex cursor-pointer items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            <Plus className="h-4 w-4" />
+            Nuevo Ticket
+          </button>
+        </div>
       </div>
+
+      {/* Queue Views Bar (Phase 3) */}
+      {queueSummary && (
+        <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-2xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+              <Users className="h-3.5 w-3.5" /> Colas:
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveQueueFilter("all")}
+              className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition ${
+                activeQueueFilter === "all"
+                  ? "bg-slate-900 text-white"
+                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Todas ({queueSummary.total_open_count})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveQueueFilter("mine")}
+              className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition ${
+                activeQueueFilter === "mine"
+                  ? "bg-violet-600 text-white"
+                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Mis tickets ({queueSummary.my_open_count})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveQueueFilter("unassigned")}
+              className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition ${
+                activeQueueFilter === "unassigned"
+                  ? "bg-amber-600 text-white"
+                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Sin grupo ({queueSummary.unassigned_group_open_count})
+            </button>
+            {queueSummary.queues.map((q) => (
+              <button
+                key={q.id}
+                type="button"
+                onClick={() => setActiveQueueFilter(q.id)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition ${
+                  activeQueueFilter === q.id
+                    ? "bg-violet-700 text-white"
+                    : "border border-slate-200 bg-white text-slate-700 hover:border-violet-300"
+                }`}
+              >
+                <span className="text-[10px] opacity-80">{q.support_level}</span>
+                <span>{q.name}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] ${
+                    activeQueueFilter === q.id
+                      ? "bg-white/20 text-white"
+                      : "bg-slate-100 text-slate-700"
+                  }`}
+                >
+                  {q.open_count}
+                </span>
+                {q.unassigned_count > 0 && (
+                  <span className="rounded-full bg-amber-100 px-1.5 text-[10px] text-amber-800">
+                    {q.unassigned_count} s/a
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          {(() => {
+            const activeQ = queueSummary.queues.find((q) => q.id === activeQueueFilter);
+            if (!activeQ) return null;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 text-[11px] text-slate-600">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-800">{activeQ.name}</span>
+                  <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-800">
+                    Estrategia:{" "}
+                    {ASSIGNMENT_METHOD_LABELS[activeQ.assignment_mode] ?? activeQ.assignment_mode}
+                  </span>
+                  {activeQ.breached_count > 0 && (
+                    <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700">
+                      {activeQ.breached_count} SLA vencidos
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] text-slate-400">Carga agentes:</span>
+                  {activeQ.members.length === 0 ? (
+                    <span className="text-[10px] italic text-slate-400">Sin miembros</span>
+                  ) : (
+                    activeQ.members.map((m) => (
+                      <span
+                        key={m.user_id}
+                        className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] text-slate-700"
+                      >
+                        {m.display_name}: <strong>{m.open_tickets}</strong>
+                      </span>
+                    ))
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       {showCreate && (
         <div className="space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-xs">
@@ -511,6 +751,32 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
             onChange={(e) => setDescription(e.target.value)}
             className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
           />
+          <div className="grid gap-3 md:grid-cols-2">
+            <select
+              value={createCategoryId}
+              onChange={(e) => setCreateCategoryId(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+            >
+              <option value="">Categoría (opcional — activa reglas de asignación)</option>
+              {categories.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.parent_id ? `↳ ${c.name}` : c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={createGroupId}
+              onChange={(e) => setCreateGroupId(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+            >
+              <option value="">Cola / Grupo (opcional — automático según reglas)</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name} ({g.support_level})
+                </option>
+              ))}
+            </select>
+          </div>
           <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-slate-300 px-4 py-3 text-xs text-slate-600">
             <Upload className="h-4 w-4 text-violet-600" />
             <span>{file ? file.name : "Adjuntar imagen o video de evidencia (opcional)"}</span>
@@ -566,6 +832,21 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
                   )}
                 </div>
                 <p className="mt-1 text-sm font-medium text-slate-900">{t.title}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                  {t.support_group_name && (
+                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700">
+                      {t.support_level ?? "L1"} · {t.support_group_name}
+                    </span>
+                  )}
+                  <span>
+                    Agente: <strong className="text-slate-700">{t.assignee_name ?? "Sin asignar"}</strong>
+                  </span>
+                  {t.assignment_method && t.assignment_method !== "manual" && (
+                    <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">
+                      {ASSIGNMENT_METHOD_LABELS[t.assignment_method] ?? t.assignment_method}
+                    </span>
+                  )}
+                </div>
               </div>
               {t.sla_flag.is_paused ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
@@ -829,27 +1110,63 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
                 </div>
               )}
 
-              {/* Engineer assignment */}
-              <div className="flex gap-2 border-t border-slate-100 pt-2.5">
-                <select
-                  value={assigneeId}
-                  onChange={(e) => setAssigneeId(e.target.value)}
-                  className="flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
-                >
-                  <option value="">Sin ingeniero asignado</option>
-                  {users.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.display_name} ({u.upn})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={handleAssign}
-                  className="cursor-pointer rounded-full border border-slate-200 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  Asignar
-                </button>
+              {/* Queue & Engineer assignment (Manual + Auto-assign Phase 3) */}
+              <div className="space-y-2 border-t border-slate-100 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-600">
+                    Cola y Asignación
+                  </span>
+                  {selected.assignment_method && (
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                      Método:{" "}
+                      {ASSIGNMENT_METHOD_LABELS[selected.assignment_method] ??
+                        selected.assignment_method}
+                    </span>
+                  )}
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <select
+                    value={assignGroupId}
+                    onChange={(e) => setAssignGroupId(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  >
+                    <option value="">Sin cola / grupo</option>
+                    {groups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.support_level} · {g.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={assigneeId}
+                    onChange={(e) => setAssigneeId(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  >
+                    <option value="">Sin ingeniero asignado</option>
+                    {users.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.display_name} ({u.upn})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAssign}
+                    className="cursor-pointer rounded-full border border-slate-200 px-3.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Asignar manualmente
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAutoAssign}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-3.5 py-1.5 font-semibold text-violet-800 hover:bg-violet-100"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    Auto-asignar
+                  </button>
+                </div>
               </div>
 
               {/* Manual L1/L2/L3 Escalation (Phase 2) */}

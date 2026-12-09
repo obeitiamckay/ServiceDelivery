@@ -12,6 +12,7 @@ from app.db.models import (
     Role,
     ServiceCatalog,
     StatusTransition,
+    SupportGroup,
     SystemSetting,
     Ticket,
     TicketComment,
@@ -22,6 +23,7 @@ from app.db.models import (
     User,
     UserCatalogRole,
 )
+from app.services.assignment_service import auto_assign_ticket
 from app.services.schedule_calculator import compute_sla_seconds, compute_working_seconds
 from app.services.sla_policy_service import apply_sla_policy_to_ticket
 
@@ -461,23 +463,41 @@ class TicketService:
             )
         )
         self.db.flush()
+        # Apply configurable assignment rules and queue auto-assignment (round-robin / least-loaded)
+        auto_assign_ticket(self.db, ticket, requester, now=ts)
         return ticket
 
     def assign_ticket(
         self,
         ticket: Ticket,
         *,
-        assignee_id: uuid.UUID,
+        assignee_id: uuid.UUID | None = None,
+        support_group_id: uuid.UUID | None = None,
         actor: User,
         now: datetime | None = None,
     ) -> Ticket:
         ts = now or datetime.now(timezone.utc)
         prev_assignee = str(ticket.assignee_id) if ticket.assignee_id else None
+        prev_group = str(ticket.support_group_id) if ticket.support_group_id else None
         prev_status = ticket.status_code
         cal_sec, work_sec, _ = self._accumulate_elapsed(ticket, ts)
 
-        ticket.assignee_id = assignee_id
-        if ticket.status_code == "nuevo":
+        if support_group_id is not None:
+            grp = self.db.scalar(
+                select(SupportGroup).where(
+                    SupportGroup.id == support_group_id,
+                    SupportGroup.catalog_id == ticket.catalog_id,
+                )
+            )
+            if grp is not None:
+                ticket.support_group_id = grp.id
+                ticket.support_level = grp.support_level
+
+        if assignee_id is not None:
+            ticket.assignee_id = assignee_id
+        ticket.assignment_method = "manual"
+
+        if assignee_id is not None and ticket.status_code == "nuevo":
             ticket.status_code = "en_progreso"
             if ticket.first_response_at is None and actor.id != ticket.requester_id:
                 ticket.first_response_at = ts
@@ -489,7 +509,7 @@ class TicketService:
                     catalog_id=ticket.catalog_id,
                     from_status_code=prev_status,
                     to_status_code="en_progreso",
-                    transition_label="Asignación automática a En Progreso",
+                    transition_label="Asignación manual a En Progreso",
                     actor_id=actor.id,
                     actor_name=actor.display_name,
                     actor_upn=actor.upn,
@@ -511,8 +531,19 @@ class TicketService:
                 event_type="ticket.assigned" if prev_assignee is None else "ticket.reassigned",
                 actor_id=str(actor.id),
                 actor_name=actor.display_name,
-                previous_state={"assignee_id": prev_assignee, "status_code": prev_status},
-                new_state={"assignee_id": str(assignee_id), "status_code": ticket.status_code},
+                previous_state={
+                    "assignee_id": prev_assignee,
+                    "support_group_id": prev_group,
+                    "status_code": prev_status,
+                },
+                new_state={
+                    "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
+                    "support_group_id": (
+                        str(ticket.support_group_id) if ticket.support_group_id else None
+                    ),
+                    "assignment_method": "manual",
+                    "status_code": ticket.status_code,
+                },
                 elapsed_calendar_seconds=cal_sec,
                 elapsed_working_seconds=work_sec,
                 occurred_at=ts,
