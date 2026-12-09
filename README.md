@@ -33,6 +33,12 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 - **Pausa real de SLA:** al entrar en estados con `clock_behavior = 'paused'` (`espera_usuario`, `espera_proveedor`), se registra `sla_paused_at` y el tiempo laboral se acumula en `sla_paused_total_seconds` sin consumir SLA ni disparar vencimientos.
 - **Auditoría completa de transiciones:** cada cambio se almacena en `ticket_transition_logs` (`GET /api/v1/tickets/{id}/transitions-log`) y se visualiza directamente en el detalle del ticket.
 
+## SLA múltiple y escalamiento L1/L2/L3 (Fase 2)
+
+- **Políticas SLA múltiples (`sla_policies`):** evaluadas en orden de prioridad (`apply_order` ascendente, fallback `is_default`) por usuario VIP (`users.is_vip`), servicio del catálogo, categoría/subcategoría, sitio/cliente o departamento, soportando reloj `business_hours` o `24x7` por política.
+- **Reloj dual Respuesta vs Resolución:** cada ticket mide y muestra de forma independiente el **SLA de Respuesta** (detenido en la primera respuesta pública/asignación) y el **SLA de Resolución**, con advertencias configurables (`warning_threshold_pct`) y vencimientos.
+- **Escalamiento L1/L2/L3 (`escalation_rules` y `ticket_escalation_logs`):** soporta escalamiento funcional (cambio a otro grupo/nivel L1→L2→L3) y jerárquico (notificación a supervisor), tanto automático (por advertencia/vencimiento de SLA de respuesta/resolución o tiempo en estado) como manual (`POST /api/v1/tickets/{id}/escalate`).
+
 ## Despliegue y actualización en Rocky Linux 10
 
 ### Instalación inicial

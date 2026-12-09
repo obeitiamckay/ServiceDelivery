@@ -150,6 +150,77 @@ class LifecycleAuditEvent(Base):
     )
 
 
+class EscalationRule(Base):
+    """Configurable functional (group L1/L2/L3) or hierarchical (supervisor) escalation rule."""
+
+    __tablename__ = "escalation_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 'sla_response_warning' | 'sla_response_breach' | 'sla_resolution_warning' | 'sla_resolution_breach' | 'time_in_status'
+    trigger_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    trigger_status_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trigger_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trigger_pct: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    match_priority_codes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_support_levels: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    # 'functional' | 'hierarchical'
+    escalation_type: Mapped[str] = mapped_column(String(24), nullable=False, default="functional")
+    target_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    target_support_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    target_supervisor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    notify_emails: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TicketEscalationLog(Base):
+    """Immutable audit log of automatic and manual ticket escalations."""
+
+    __tablename__ = "ticket_escalation_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    rule_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("escalation_rules.id", ondelete="SET NULL"), nullable=True
+    )
+    escalation_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    trigger_source: Mapped[str] = mapped_column(String(32), nullable=False)
+    from_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    to_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    from_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    to_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    escalated_to_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_name: Mapped[str] = mapped_column(String(200), nullable=False, default="Motor SLA")
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+
+
 class CatalogSchedule(Base):
     """Weekly working hours and holiday calendar per service catalog."""
 
@@ -332,6 +403,7 @@ class User(Base):
         String(20), nullable=False, default="ldap"
     )  # 'local' | 'ldap'
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_vip: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -491,6 +563,32 @@ class Ticket(Base):
     wait_vendor_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sla_elapsed_working_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     sla_target_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=480)
+    sla_policy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sla_policies.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    sla_policy_name: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    sla_calendar_mode: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="business_hours"
+    )
+    sla_warning_pct: Mapped[int] = mapped_column(Integer, nullable=False, default=75)
+    sla_response_target_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    sla_response_elapsed_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    first_response_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    sla_response_breached: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sla_resolution_breached: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    support_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    support_level: Mapped[str] = mapped_column(String(16), nullable=False, default="L1")
+    service_item_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalog_items.id", ondelete="SET NULL"), nullable=True
+    )
+    escalation_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_escalated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     sla_paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     sla_paused_total_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     excluded_from_stats: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
@@ -1086,6 +1184,77 @@ class TicketTransitionLog(Base):
     sla_was_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     elapsed_calendar_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     elapsed_working_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, index=True
+    )
+
+
+class EscalationRule(Base):
+    """Configurable functional (group L1/L2/L3) or hierarchical (supervisor) escalation rule."""
+
+    __tablename__ = "escalation_rules"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 'sla_response_warning' | 'sla_response_breach' | 'sla_resolution_warning' | 'sla_resolution_breach' | 'time_in_status'
+    trigger_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    trigger_status_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trigger_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trigger_pct: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    match_priority_codes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    match_support_levels: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    # 'functional' | 'hierarchical'
+    escalation_type: Mapped[str] = mapped_column(String(24), nullable=False, default="functional")
+    target_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    target_support_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    target_supervisor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    notify_emails: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TicketEscalationLog(Base):
+    """Immutable audit log of automatic and manual ticket escalations."""
+
+    __tablename__ = "ticket_escalation_logs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    rule_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("escalation_rules.id", ondelete="SET NULL"), nullable=True
+    )
+    escalation_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    trigger_source: Mapped[str] = mapped_column(String(32), nullable=False)
+    from_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    to_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    from_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    to_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    escalated_to_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_name: Mapped[str] = mapped_column(String(200), nullable=False, default="Motor SLA")
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, index=True
     )

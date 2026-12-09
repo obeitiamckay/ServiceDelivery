@@ -25,6 +25,7 @@ interface DetailedUser {
   display_name: string;
   email: string | null;
   department: string | null;
+  is_vip?: boolean;
   is_active: boolean;
   roles: Array<{ assignment_id: string; role_id: string; role_code: string; role_name: string }>;
   groups: Array<{ group_id: string; group_name: string; is_lead: boolean }>;
@@ -198,6 +199,20 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
       onChanged?.();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error creando agente");
+    }
+  };
+
+  const handleToggleVip = async (u: DetailedUser) => {
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/rbac/users/${u.id}`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ is_vip: !u.is_vip }),
+      });
+      await loadAll();
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error actualizando estado VIP");
     }
   };
 
@@ -399,7 +414,19 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
                 <p className="font-semibold text-slate-900">{u.display_name}</p>
                 <p className="text-[11px] text-slate-500">{u.upn}</p>
               </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleToggleVip(u)}
+                  className={`cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
+                    u.is_vip
+                      ? "bg-rose-100 text-rose-800 ring-1 ring-rose-300"
+                      : "bg-slate-50 text-slate-400 hover:bg-slate-100"
+                  }`}
+                  title="Marcar/desmarcar usuario VIP (para políticas SLA VIP)"
+                >
+                  {u.is_vip ? "★ VIP" : "+ VIP"}
+                </button>
                 {u.roles.map((r) => (
                   <span
                     key={r.assignment_id}

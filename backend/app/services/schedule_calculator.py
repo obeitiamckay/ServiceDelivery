@@ -54,3 +54,17 @@ def compute_working_seconds(
         current_day += timedelta(days=1)
 
     return total_seconds
+
+
+def compute_sla_seconds(
+    start_dt: datetime,
+    end_dt: datetime,
+    schedule: CatalogSchedule | None,
+    calendar_mode: str = "business_hours",
+) -> int:
+    """Computes elapsed SLA seconds respecting business_hours vs 24x7 calendar mode."""
+    if end_dt <= start_dt:
+        return 0
+    if calendar_mode == "24x7":
+        return max(0, int((end_dt - start_dt).total_seconds()))
+    return compute_working_seconds(start_dt, end_dt, schedule)

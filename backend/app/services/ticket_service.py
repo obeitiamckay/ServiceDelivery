@@ -22,7 +22,8 @@ from app.db.models import (
     User,
     UserCatalogRole,
 )
-from app.services.schedule_calculator import compute_working_seconds
+from app.services.schedule_calculator import compute_sla_seconds, compute_working_seconds
+from app.services.sla_policy_service import apply_sla_policy_to_ticket
 
 TRANSITION_FIELD_SPECS: dict[str, dict[str, str]] = {
     "root_cause": {"label": "Causa raíz", "type": "textarea"},
@@ -316,6 +317,9 @@ class TicketService:
         schedule = self._get_schedule(ticket.catalog_id)
         cal_sec = max(0, int((now - ticket.last_state_changed_at).total_seconds()))
         work_sec = compute_working_seconds(ticket.last_state_changed_at, now, schedule)
+        sla_sec = compute_sla_seconds(
+            ticket.last_state_changed_at, now, schedule, ticket.sla_calendar_mode
+        )
 
         metric = prev_status.tracks_metric if prev_status else "none"
         if metric == "time_to_assign":
@@ -328,12 +332,48 @@ class TicketService:
             ticket.wait_vendor_seconds += work_sec
 
         if prev_status and prev_status.clock_behavior == "running":
-            ticket.sla_elapsed_working_seconds += work_sec
+            ticket.sla_elapsed_working_seconds += sla_sec
+            if ticket.first_response_at is None:
+                ticket.sla_response_elapsed_seconds += sla_sec
         elif prev_status and prev_status.clock_behavior == "paused":
             # Real SLA pause: working time is recorded in pause accumulator, never in SLA elapsed
-            ticket.sla_paused_total_seconds += work_sec
+            ticket.sla_paused_total_seconds += sla_sec
 
         return cal_sec, work_sec, prev_status
+
+    def record_first_response(
+        self, ticket: Ticket, *, actor: User, now: datetime | None = None
+    ) -> None:
+        """Marks first agent response once and freezes the Response SLA clock."""
+        if ticket.first_response_at is not None or actor.id == ticket.requester_id:
+            return
+        ts = now or datetime.now(timezone.utc)
+        prev_status = self._get_status(ticket.catalog_id, ticket.status_code)
+        if prev_status and prev_status.clock_behavior == "running":
+            schedule = self._get_schedule(ticket.catalog_id)
+            delta = compute_sla_seconds(
+                ticket.last_state_changed_at, ts, schedule, ticket.sla_calendar_mode
+            )
+            ticket.sla_response_elapsed_seconds += delta
+        ticket.first_response_at = ts
+        if ticket.sla_response_elapsed_seconds > (ticket.sla_response_target_minutes or 60) * 60:
+            ticket.sla_response_breached = True
+        self.db.add(
+            LifecycleAuditEvent(
+                catalog_id=ticket.catalog_id,
+                entity_type="ticket",
+                entity_id=str(ticket.id),
+                event_type="ticket.first_response_recorded",
+                actor_id=str(actor.id),
+                actor_name=actor.display_name,
+                new_state={
+                    "first_response_at": ts.isoformat(),
+                    "sla_response_elapsed_seconds": ticket.sla_response_elapsed_seconds,
+                    "sla_response_breached": ticket.sla_response_breached,
+                },
+                occurred_at=ts,
+            )
+        )
 
     def create_ticket(
         self,
@@ -345,6 +385,8 @@ class TicketService:
         requester: User,
         priority_code: str = "media",
         category_id: uuid.UUID | None = None,
+        service_item_id: uuid.UUID | None = None,
+        support_group_id: uuid.UUID | None = None,
         client_ip: str | None = None,
         device_name: str | None = None,
         custom_fields: dict[str, Any] | None = None,
@@ -358,6 +400,7 @@ class TicketService:
             )
         )
         sla_minutes = prio.resolution_target_minutes if prio else 480
+        resp_minutes = prio.response_target_minutes if prio else 60
         number = self._next_ticket_number(catalog_id, ticket_type)
 
         initial_status = self.db.scalar(
@@ -378,17 +421,22 @@ class TicketService:
             status_code=initial_status_code,
             priority_code=priority_code,
             category_id=category_id,
+            service_item_id=service_item_id,
+            support_group_id=support_group_id,
             requester_id=requester.id,
             approver_id=requester.manager_user_id,
             client_ip=client_ip,
             device_name=device_name,
             custom_fields=custom_fields or {},
             sla_target_minutes=sla_minutes,
+            sla_response_target_minutes=resp_minutes,
             resolution_token=secrets.token_urlsafe(24),
             last_state_changed_at=ts,
             created_at=ts,
             updated_at=ts,
         )
+        # Apply best matching SLA Policy (by service, category, location/department, VIP, or default)
+        apply_sla_policy_to_ticket(self.db, ticket, requester)
         self.db.add(ticket)
         self.db.flush()
 
@@ -431,6 +479,10 @@ class TicketService:
         ticket.assignee_id = assignee_id
         if ticket.status_code == "nuevo":
             ticket.status_code = "en_progreso"
+            if ticket.first_response_at is None and actor.id != ticket.requester_id:
+                ticket.first_response_at = ts
+                if ticket.sla_response_elapsed_seconds > (ticket.sla_response_target_minutes or 60) * 60:
+                    ticket.sla_response_breached = True
             self.db.add(
                 TicketTransitionLog(
                     ticket_id=ticket.id,
@@ -519,6 +571,7 @@ class TicketService:
                 )
             if cell is not None:
                 ticket.priority_code = cell.priority_code
+                ticket.sla_response_target_minutes = cell.sla_response_minutes
                 ticket.sla_target_minutes = cell.sla_resolution_minutes
 
         if priority_code is not None:
@@ -530,7 +583,18 @@ class TicketService:
                 )
             )
             if prio and impact is None and urgency is None:
+                ticket.sla_response_target_minutes = prio.response_target_minutes
                 ticket.sla_target_minutes = prio.resolution_target_minutes
+
+        requester = self.db.scalar(select(User).where(User.id == ticket.requester_id))
+        if requester is not None:
+            has_matrix_override = impact is not None or urgency is not None
+            apply_sla_policy_to_ticket(
+                self.db,
+                ticket,
+                requester,
+                preserve_resolution_override=has_matrix_override,
+            )
         if assignee_id is not None:
             ticket.assignee_id = assignee_id
         if custom_fields:
@@ -728,6 +792,16 @@ class TicketService:
         ticket.last_state_changed_at = ts
         ticket.updated_at = ts
 
+        # Record first agent response when transitioning into active work/resolution
+        if (
+            target_status_code in ("en_progreso", "resuelto")
+            and ticket.first_response_at is None
+            and actor.id != ticket.requester_id
+        ):
+            ticket.first_response_at = ts
+            if ticket.sla_response_elapsed_seconds > (ticket.sla_response_target_minutes or 60) * 60:
+                ticket.sla_response_breached = True
+
         if target_status.clock_behavior == "paused":
             ticket.sla_paused_at = ts
         else:
@@ -738,6 +812,8 @@ class TicketService:
 
         if target_status_code == "resuelto":
             ticket.resolved_at = ts
+            if ticket.sla_elapsed_working_seconds > (ticket.sla_target_minutes or 480) * 60:
+                ticket.sla_resolution_breached = True
         elif target_status_code == "cerrado":
             ticket.closed_at = ts
         elif target_status_code == "cancelado":

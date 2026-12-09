@@ -11,6 +11,7 @@ from app.db.models import (
     AdDomain,
     EmailChannel,
     EmailTemplate,
+    EscalationRule,
     Role,
     ServiceCatalog,
     SlaPolicy,
@@ -33,6 +34,7 @@ from app.services.setup_wizard_service import (
     apply_itil_statuses,
     apply_itil_transitions,
 )
+from app.services.sla_policy_service import apply_default_escalation_rules
 
 router = APIRouter()
 
@@ -155,6 +157,7 @@ class LocalUserCreate(BaseModel):
     department: str | None = None
     location: str | None = None
     ip_phone: str | None = None
+    is_vip: bool = False
     role_id: uuid.UUID | None = None
     catalog_id: uuid.UUID | None = None
     group_ids: list[uuid.UUID] = Field(default_factory=list)
@@ -166,6 +169,7 @@ class LocalUserUpdate(BaseModel):
     department: str | None = None
     location: str | None = None
     ip_phone: str | None = None
+    is_vip: bool | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=8, max_length=128)
 
@@ -1075,6 +1079,7 @@ def list_users_detailed(
             "location": u.location,
             "ip_phone": u.ip_phone,
             "auth_source": u.auth_source,
+            "is_vip": u.is_vip,
             "is_active": u.is_active,
             "roles": roles_by_user.get(u.id, []),
             "groups": groups_by_user.get(u.id, []),
@@ -1101,6 +1106,7 @@ def create_local_user(
         department=payload.department,
         location=payload.location,
         ip_phone=payload.ip_phone,
+        is_vip=payload.is_vip,
         auth_source="local",
         password_hash=hash_password(payload.password),
         is_active=True,
@@ -1164,6 +1170,7 @@ def update_local_user(
         "email": user.email,
         "department": user.department,
         "location": user.location,
+        "is_vip": user.is_vip,
         "is_active": user.is_active,
     }
     updates = payload.model_dump(exclude_unset=True)
@@ -1177,6 +1184,7 @@ def update_local_user(
         "email": user.email,
         "department": user.department,
         "location": user.location,
+        "is_vip": user.is_vip,
         "is_active": user.is_active,
     }
     ConfigAuditService(db).record(
@@ -1609,3 +1617,206 @@ def delete_ad_domain(
     )
     db.commit()
     return {"deleted": True, "id": str(domain_id)}
+
+
+# ---------------------------------------------------------------------------
+# Escalation Rules (Phase 2: L1/L2/L3 Functional & Hierarchical)
+# ---------------------------------------------------------------------------
+
+
+class EscalationRuleCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=150)
+    description: str | None = None
+    trigger_type: Literal[
+        "sla_response_warning",
+        "sla_response_breach",
+        "sla_resolution_warning",
+        "sla_resolution_breach",
+        "time_in_status",
+    ]
+    trigger_status_code: str | None = None
+    trigger_minutes: int | None = Field(default=None, ge=1)
+    trigger_pct: int | None = Field(default=None, ge=10, le=99)
+    match_priority_codes: list[str] = Field(default_factory=list)
+    match_support_levels: list[str] = Field(default_factory=list)
+    escalation_type: Literal["functional", "hierarchical"] = "functional"
+    target_group_id: uuid.UUID | None = None
+    target_support_level: Literal["L1", "L2", "L3"] | None = None
+    target_supervisor_id: uuid.UUID | None = None
+    notify_emails: list[str] = Field(default_factory=list)
+    is_active: bool = True
+    sort_order: int = 0
+
+
+class EscalationRuleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=150)
+    description: str | None = None
+    trigger_type: Literal[
+        "sla_response_warning",
+        "sla_response_breach",
+        "sla_resolution_warning",
+        "sla_resolution_breach",
+        "time_in_status",
+    ] | None = None
+    trigger_status_code: str | None = None
+    trigger_minutes: int | None = Field(default=None, ge=1)
+    trigger_pct: int | None = Field(default=None, ge=10, le=99)
+    match_priority_codes: list[str] | None = None
+    match_support_levels: list[str] | None = None
+    escalation_type: Literal["functional", "hierarchical"] | None = None
+    target_group_id: uuid.UUID | None = None
+    target_support_level: Literal["L1", "L2", "L3"] | None = None
+    target_supervisor_id: uuid.UUID | None = None
+    notify_emails: list[str] | None = None
+    is_active: bool | None = None
+    sort_order: int | None = None
+
+
+def _serialize_escalation_rule(r: EscalationRule) -> dict[str, Any]:
+    return {
+        "id": str(r.id),
+        "catalog_id": str(r.catalog_id),
+        "name": r.name,
+        "description": r.description,
+        "trigger_type": r.trigger_type,
+        "trigger_status_code": r.trigger_status_code,
+        "trigger_minutes": r.trigger_minutes,
+        "trigger_pct": r.trigger_pct,
+        "match_priority_codes": r.match_priority_codes or [],
+        "match_support_levels": r.match_support_levels or [],
+        "escalation_type": r.escalation_type,
+        "target_group_id": str(r.target_group_id) if r.target_group_id else None,
+        "target_support_level": r.target_support_level,
+        "target_supervisor_id": str(r.target_supervisor_id) if r.target_supervisor_id else None,
+        "notify_emails": r.notify_emails or [],
+        "is_active": r.is_active,
+        "sort_order": r.sort_order,
+    }
+
+
+@router.get("/catalogs/{catalog_id}/escalation-rules")
+def list_escalation_rules(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(EscalationRule)
+            .where(EscalationRule.catalog_id == catalog_id)
+            .order_by(EscalationRule.sort_order.asc(), EscalationRule.name.asc())
+        )
+    )
+    return [_serialize_escalation_rule(r) for r in rows]
+
+
+@router.post("/catalogs/{catalog_id}/escalation-rules/apply-defaults")
+def seed_escalation_rules(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> list[dict[str, Any]]:
+    cat = db.scalar(select(ServiceCatalog).where(ServiceCatalog.id == catalog_id))
+    if cat is None:
+        raise HTTPException(status_code=404, detail="Catálogo no encontrado")
+    rows = apply_default_escalation_rules(db, catalog_id)
+    ConfigAuditService(db).record(
+        section="sla_policies",
+        entity_type="escalation_rule",
+        catalog_id=catalog_id,
+        action="apply_defaults",
+        actor=current_user,
+        after_value={"count": len(rows)},
+        summary="Reglas de escalamiento L1/L2/L3 recomendadas aplicadas",
+    )
+    db.commit()
+    return [_serialize_escalation_rule(r) for r in rows]
+
+
+@router.post("/catalogs/{catalog_id}/escalation-rules", status_code=status.HTTP_201_CREATED)
+def create_escalation_rule(
+    catalog_id: uuid.UUID,
+    payload: EscalationRuleCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    rule = EscalationRule(catalog_id=catalog_id, **payload.model_dump())
+    db.add(rule)
+    db.flush()
+    after = _serialize_escalation_rule(rule)
+    ConfigAuditService(db).record(
+        section="sla_policies",
+        entity_type="escalation_rule",
+        entity_id=rule.id,
+        catalog_id=catalog_id,
+        action="create",
+        actor=current_user,
+        after_value=after,
+        summary=f"Regla de escalamiento '{rule.name}' creada",
+    )
+    db.commit()
+    return after
+
+
+@router.patch("/catalogs/{catalog_id}/escalation-rules/{rule_id}")
+def update_escalation_rule(
+    catalog_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    payload: EscalationRuleUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    rule = db.scalar(
+        select(EscalationRule).where(
+            EscalationRule.catalog_id == catalog_id, EscalationRule.id == rule_id
+        )
+    )
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Regla de escalamiento no encontrada")
+    before = _serialize_escalation_rule(rule)
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(rule, k, v)
+    after = _serialize_escalation_rule(rule)
+    ConfigAuditService(db).record(
+        section="sla_policies",
+        entity_type="escalation_rule",
+        entity_id=rule.id,
+        catalog_id=catalog_id,
+        action="update",
+        actor=current_user,
+        before_value=before,
+        after_value=after,
+        summary=f"Regla de escalamiento '{rule.name}' actualizada",
+    )
+    db.commit()
+    return after
+
+
+@router.delete("/catalogs/{catalog_id}/escalation-rules/{rule_id}")
+def delete_escalation_rule(
+    catalog_id: uuid.UUID,
+    rule_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    rule = db.scalar(
+        select(EscalationRule).where(
+            EscalationRule.catalog_id == catalog_id, EscalationRule.id == rule_id
+        )
+    )
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Regla de escalamiento no encontrada")
+    before = _serialize_escalation_rule(rule)
+    db.delete(rule)
+    ConfigAuditService(db).record(
+        section="sla_policies",
+        entity_type="escalation_rule",
+        entity_id=rule_id,
+        catalog_id=catalog_id,
+        action="delete",
+        actor=current_user,
+        before_value=before,
+        summary=f"Regla de escalamiento '{rule.name}' eliminada",
+    )
+    db.commit()
+    return {"deleted": True, "id": str(rule_id)}

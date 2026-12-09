@@ -10,12 +10,15 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user, require_permission
 from app.db.models import (
+    CatalogSchedule,
     LifecycleAuditEvent,
     MediaObject,
+    SupportGroup,
     SystemSetting,
     Ticket,
     TicketAttachment,
     TicketComment,
+    TicketEscalationLog,
     TicketStatus,
     TicketTransitionLog,
     User,
@@ -24,6 +27,7 @@ from app.db.session import get_db
 from app.services.automation_service import AutomationService
 from app.services.config_audit_service import ConfigAuditService
 from app.services.media_storage import MediaStorageService, MediaTooLargeError
+from app.services.sla_policy_service import compute_dual_sla_status, escalate_ticket
 from app.services.ticket_service import (
     InvalidTicketTransitionError,
     MissingRequiredTriageFieldsError,
@@ -43,8 +47,18 @@ class TicketCreateRequest(BaseModel):
     description: str = Field(min_length=3)
     priority_code: str = "media"
     category_id: uuid.UUID | None = None
+    service_item_id: uuid.UUID | None = None
+    support_group_id: uuid.UUID | None = None
     device_name: str | None = None
     custom_fields: dict[str, Any] = Field(default_factory=dict)
+
+
+class TicketEscalateRequest(BaseModel):
+    escalation_type: Literal["functional", "hierarchical"] = "functional"
+    target_group_id: uuid.UUID | None = None
+    target_support_level: Literal["L1", "L2", "L3"] | None = None
+    target_supervisor_id: uuid.UUID | None = None
+    reason: str = Field(min_length=3, max_length=1000)
 
 
 class TicketAssignRequest(BaseModel):
@@ -98,6 +112,8 @@ def _detect_device_name(request: Request, client_ip: str) -> str:
 def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, Any]:
     thresholds = None
     status_cfg = None
+    schedule = None
+    group_name = None
     if db is not None:
         sys_settings = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
         if sys_settings:
@@ -108,6 +124,12 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
                 TicketStatus.code == ticket.status_code,
             )
         )
+        schedule = db.scalar(
+            select(CatalogSchedule).where(CatalogSchedule.catalog_id == ticket.catalog_id)
+        )
+        if ticket.support_group_id is not None:
+            grp = db.scalar(select(SupportGroup).where(SupportGroup.id == ticket.support_group_id))
+            group_name = grp.name if grp else None
     return {
         "id": str(ticket.id),
         "catalog_id": str(ticket.catalog_id),
@@ -120,6 +142,10 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         "impact": ticket.impact,
         "urgency": ticket.urgency,
         "category_id": str(ticket.category_id) if ticket.category_id else None,
+        "service_item_id": str(ticket.service_item_id) if ticket.service_item_id else None,
+        "support_group_id": str(ticket.support_group_id) if ticket.support_group_id else None,
+        "support_group_name": group_name,
+        "support_level": ticket.support_level,
         "requester_id": str(ticket.requester_id),
         "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
         "approver_id": str(ticket.approver_id) if ticket.approver_id else None,
@@ -130,9 +156,27 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         "active_handling_seconds": ticket.active_handling_seconds,
         "wait_user_seconds": ticket.wait_user_seconds,
         "wait_vendor_seconds": ticket.wait_vendor_seconds,
+        "sla_policy_id": str(ticket.sla_policy_id) if ticket.sla_policy_id else None,
+        "sla_policy_name": ticket.sla_policy_name,
+        "sla_calendar_mode": ticket.sla_calendar_mode,
+        "sla_warning_pct": ticket.sla_warning_pct,
+        "sla_response_target_minutes": ticket.sla_response_target_minutes,
+        "sla_response_elapsed_seconds": ticket.sla_response_elapsed_seconds,
+        "first_response_at": (
+            ticket.first_response_at.isoformat() if ticket.first_response_at else None
+        ),
+        "sla_response_breached": ticket.sla_response_breached,
+        "sla_resolution_breached": ticket.sla_resolution_breached,
         "sla_paused_at": ticket.sla_paused_at.isoformat() if ticket.sla_paused_at else None,
         "sla_paused_total_seconds": ticket.sla_paused_total_seconds,
         "sla_flag": compute_sla_flag(ticket, thresholds=thresholds, status_cfg=status_cfg),
+        "sla_status": compute_dual_sla_status(
+            ticket, thresholds=thresholds, status_cfg=status_cfg, schedule=schedule
+        ),
+        "escalation_count": ticket.escalation_count,
+        "last_escalated_at": (
+            ticket.last_escalated_at.isoformat() if ticket.last_escalated_at else None
+        ),
         "root_cause": ticket.root_cause,
         "solution": ticket.solution,
         "cancel_reason": ticket.cancel_reason,
@@ -147,6 +191,24 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         "created_at": ticket.created_at.isoformat(),
         "resolved_at": ticket.resolved_at.isoformat() if ticket.resolved_at else None,
         "closed_at": ticket.closed_at.isoformat() if ticket.closed_at else None,
+    }
+
+
+def _serialize_escalation_log(log: TicketEscalationLog) -> dict[str, Any]:
+    return {
+        "id": str(log.id),
+        "escalation_type": log.escalation_type,
+        "trigger_source": log.trigger_source,
+        "from_level": log.from_level,
+        "to_level": log.to_level,
+        "from_group_id": str(log.from_group_id) if log.from_group_id else None,
+        "to_group_id": str(log.to_group_id) if log.to_group_id else None,
+        "escalated_to_user_id": (
+            str(log.escalated_to_user_id) if log.escalated_to_user_id else None
+        ),
+        "actor_name": log.actor_name,
+        "reason": log.reason,
+        "occurred_at": log.occurred_at.isoformat(),
     }
 
 
@@ -220,13 +282,15 @@ def create_ticket(
         requester=current_user,
         priority_code=payload.priority_code,
         category_id=payload.category_id,
+        service_item_id=payload.service_item_id,
+        support_group_id=payload.support_group_id,
         client_ip=client_ip,
         device_name=device_name,
         custom_fields=payload.custom_fields,
     )
     AutomationService(db).run_rules(catalog_id, "on_create", ticket)
     db.commit()
-    return _serialize_ticket(ticket)
+    return _serialize_ticket(ticket, db=db)
 
 
 @router.get("/tickets/{ticket_id}")
@@ -256,6 +320,13 @@ def get_ticket_detail(
             .order_by(TicketTransitionLog.occurred_at.asc())
         )
     )
+    escalation_logs = list(
+        db.scalars(
+            select(TicketEscalationLog)
+            .where(TicketEscalationLog.ticket_id == ticket.id)
+            .order_by(TicketEscalationLog.occurred_at.asc())
+        )
+    )
     comments = list(
         db.scalars(
             select(TicketComment)
@@ -276,6 +347,7 @@ def get_ticket_detail(
         ticket, current_user
     )
     data["transition_history"] = [_serialize_transition_log(log) for log in transition_logs]
+    data["escalation_history"] = [_serialize_escalation_log(log) for log in escalation_logs]
     data["timeline"] = [
         {
             "id": str(ev.id),
@@ -511,6 +583,56 @@ def end_user_resolution_action(
     return _serialize_ticket(updated)
 
 
+@router.get("/tickets/{ticket_id}/escalations")
+def get_ticket_escalations(
+    ticket_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    rows = list(
+        db.scalars(
+            select(TicketEscalationLog)
+            .where(TicketEscalationLog.ticket_id == ticket.id)
+            .order_by(TicketEscalationLog.occurred_at.asc())
+        )
+    )
+    return [_serialize_escalation_log(r) for r in rows]
+
+
+@router.post("/tickets/{ticket_id}/escalate")
+def escalate_ticket_manual(
+    ticket_id: uuid.UUID,
+    payload: TicketEscalateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    try:
+        log = escalate_ticket(
+            db,
+            ticket,
+            escalation_type=payload.escalation_type,
+            trigger_source="manual",
+            actor=current_user,
+            target_group_id=payload.target_group_id,
+            target_support_level=payload.target_support_level,
+            target_supervisor_id=payload.target_supervisor_id,
+            reason=payload.reason,
+        )
+        db.commit()
+    except LookupError as exc:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    res = _serialize_ticket(ticket, db=db)
+    res["escalation"] = _serialize_escalation_log(log)
+    return res
+
+
 @router.post("/tickets/{ticket_id}/comments", status_code=status.HTTP_201_CREATED)
 def add_comment(
     ticket_id: uuid.UUID,
@@ -528,6 +650,8 @@ def add_comment(
         is_internal=payload.is_internal,
     )
     db.add(comment)
+    if not payload.is_internal:
+        TicketService(db).record_first_response(ticket, actor=current_user)
     db.add(
         LifecycleAuditEvent(
             catalog_id=ticket.catalog_id,

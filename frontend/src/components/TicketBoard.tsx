@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  ArrowUpRight,
   CheckCircle2,
   Clock,
   Flag,
@@ -53,6 +54,46 @@ interface TransitionLogItem {
   occurred_at: string;
 }
 
+interface DualSlaStatus {
+  policy: {
+    id: string | null;
+    name: string;
+    calendar_mode: string;
+    warning_threshold_pct: number;
+  };
+  response: {
+    target_minutes: number;
+    elapsed_seconds: number;
+    percent: number;
+    status: string;
+    flag: "green" | "yellow" | "orange" | "red";
+    label: string;
+    first_response_at: string | null;
+    breached: boolean;
+  };
+  resolution: {
+    target_minutes: number;
+    elapsed_seconds: number;
+    percent: number;
+    status: string;
+    flag: "green" | "yellow" | "orange" | "red";
+    label: string;
+    breached: boolean;
+    is_paused: boolean;
+  };
+}
+
+interface EscalationLogItem {
+  id: string;
+  escalation_type: string;
+  trigger_source: string;
+  from_level: string | null;
+  to_level: string | null;
+  actor_name: string;
+  reason: string | null;
+  occurred_at: string;
+}
+
 interface TicketItem {
   id: string;
   ticket_number: string;
@@ -65,6 +106,10 @@ interface TicketItem {
   urgency?: "critica" | "moderada" | "nula" | null;
   category_id?: string | null;
   assignee_id?: string | null;
+  support_group_id?: string | null;
+  support_group_name?: string | null;
+  support_level?: string;
+  escalation_count?: number;
   client_ip: string | null;
   device_name: string | null;
   time_to_assign_seconds: number;
@@ -81,6 +126,7 @@ interface TicketItem {
   reopen_count?: number;
   last_reopen_reason?: string | null;
   sla_flag: SlaFlag;
+  sla_status?: DualSlaStatus;
 }
 
 interface TicketDetail extends TicketItem {
@@ -93,6 +139,7 @@ interface TicketDetail extends TicketItem {
   }>;
   available_transitions?: AvailableTransition[];
   transition_history?: TransitionLogItem[];
+  escalation_history?: EscalationLogItem[];
 }
 
 const FLAG_STYLES: Record<SlaFlag["flag"], string> = {
@@ -134,6 +181,16 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   >([]);
   const [availableTransitions, setAvailableTransitions] = useState<AvailableTransition[]>([]);
   const [transitionHistory, setTransitionHistory] = useState<TransitionLogItem[]>([]);
+  const [escalationHistory, setEscalationHistory] = useState<EscalationLogItem[]>([]);
+  const [groups, setGroups] = useState<Array<{ id: string; name: string; support_level: string }>>([]);
+
+  // Manual escalation state (Phase 2)
+  const [showEscalate, setShowEscalate] = useState(false);
+  const [escType, setEscType] = useState<"functional" | "hierarchical">("functional");
+  const [escGroupId, setEscGroupId] = useState("");
+  const [escLevel, setEscLevel] = useState<"L1" | "L2" | "L3">("L2");
+  const [escSupervisorId, setEscSupervisorId] = useState("");
+  const [escReason, setEscReason] = useState("");
 
   // Active transition form modal/drawer
   const [pendingTransition, setPendingTransition] = useState<AvailableTransition | null>(null);
@@ -166,6 +223,7 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
         setComments(detail.comments ?? []);
         setAvailableTransitions(detail.available_transitions ?? []);
         setTransitionHistory(detail.transition_history ?? []);
+        setEscalationHistory(detail.escalation_history ?? []);
       })
       .catch(() => null);
   };
@@ -200,6 +258,12 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       .catch(() => null);
     apiFetch<Array<{ id: string; upn: string; display_name: string }>>("/api/v1/rbac/users", token)
       .then(setUsers)
+      .catch(() => null);
+    apiFetch<Array<{ id: string; name: string; support_level: string }>>(
+      `/api/v1/catalogs/${catalogId}/groups`,
+      token
+    )
+      .then(setGroups)
       .catch(() => null);
   }, [catalogId, token]);
 
@@ -278,6 +342,34 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       loadTicketDetail(selected.id);
     } catch (e) {
       setTriageMsg(e instanceof Error ? e.message : "Error al asignar ticket");
+    }
+  };
+
+  const handleManualEscalate = async () => {
+    if (!selected || !escReason.trim()) {
+      setTransitionError("Indica el motivo del escalamiento.");
+      return;
+    }
+    setTransitionError(null);
+    try {
+      await apiFetch(`/api/v1/tickets/${selected.id}/escalate`, token, {
+        method: "POST",
+        body: JSON.stringify({
+          escalation_type: escType,
+          target_group_id: escType === "functional" && escGroupId ? escGroupId : null,
+          target_support_level: escLevel,
+          target_supervisor_id:
+            escType === "hierarchical" && escSupervisorId ? escSupervisorId : null,
+          reason: escReason.trim(),
+        }),
+      });
+      setEscReason("");
+      setShowEscalate(false);
+      setTriageMsg("Ticket escalado correctamente.");
+      loadTickets();
+      loadTicketDetail(selected.id);
+    } catch (e) {
+      setTransitionError(e instanceof Error ? e.message : "Error escalando ticket");
     }
   };
 
@@ -566,6 +658,52 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
               </div>
             )}
 
+            {/* Dual SLA Compliance (Response vs Resolution) & Support Level (Phase 2) */}
+            {selected.sla_status && (
+              <div className="space-y-2 rounded-2xl border border-slate-200 bg-[#FAFAFC] p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-semibold text-slate-800">
+                    {selected.sla_status.policy.name}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                      {selected.support_level || "L1"}
+                      {selected.support_group_name ? ` · ${selected.support_group_name}` : ""}
+                    </span>
+                    <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                      {selected.sla_status.policy.calendar_mode === "24x7"
+                        ? "24×7"
+                        : "Horario laboral"}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                    <p className="text-[10px] font-semibold uppercase text-slate-400">
+                      SLA Respuesta
+                    </p>
+                    <p className="mt-0.5 text-xs font-bold text-slate-900">
+                      {selected.sla_status.response.label} ({selected.sla_status.response.percent}%)
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      Meta: {selected.sla_status.response.target_minutes} min
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
+                    <p className="text-[10px] font-semibold uppercase text-slate-400">
+                      SLA Resolución
+                    </p>
+                    <p className="mt-0.5 text-xs font-bold text-slate-900">
+                      {selected.sla_status.resolution.label} ({selected.sla_status.resolution.percent}%)
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      Meta: {selected.sla_status.resolution.target_minutes} min
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Lifecycle timing */}
             <div className="space-y-1.5 rounded-2xl bg-slate-50 p-3 text-xs text-slate-600">
               <div className="flex items-center gap-1.5 font-medium text-slate-800">
@@ -713,6 +851,96 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
                   Asignar
                 </button>
               </div>
+
+              {/* Manual L1/L2/L3 Escalation (Phase 2) */}
+              <div className="border-t border-slate-100 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowEscalate(!showEscalate)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-violet-700 hover:underline"
+                >
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                  Escalar Ticket (L1/L2/L3 o Supervisor)
+                  {(selected.escalation_count ?? 0) > 0
+                    ? ` · Escalado ×${selected.escalation_count}`
+                    : ""}
+                </button>
+                {showEscalate && (
+                  <div className="mt-2 space-y-2 rounded-xl border border-violet-100 bg-violet-50/40 p-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={escType}
+                        onChange={(e) =>
+                          setEscType(e.target.value as "functional" | "hierarchical")
+                        }
+                        className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="functional">Funcional (a grupo)</option>
+                        <option value="hierarchical">Jerárquico (supervisor)</option>
+                      </select>
+                      <select
+                        value={escLevel}
+                        onChange={(e) => setEscLevel(e.target.value as "L1" | "L2" | "L3")}
+                        className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="L1">Nivel L1</option>
+                        <option value="L2">Nivel L2</option>
+                        <option value="L3">Nivel L3</option>
+                      </select>
+                    </div>
+                    {escType === "functional" ? (
+                      <select
+                        value={escGroupId}
+                        onChange={(e) => setEscGroupId(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="">Selecciona grupo destino...</option>
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name} ({g.support_level})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <select
+                        value={escSupervisorId}
+                        onChange={(e) => setEscSupervisorId(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                      >
+                        <option value="">Supervisor asignado del grupo/catálogo</option>
+                        {users.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.display_name} ({u.upn})
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <textarea
+                      rows={2}
+                      value={escReason}
+                      onChange={(e) => setEscReason(e.target.value)}
+                      placeholder="Motivo del escalamiento..."
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowEscalate(false)}
+                        className="cursor-pointer rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-600"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleManualEscalate}
+                        className="gradient-primary cursor-pointer rounded-full px-4 py-1 text-[11px] font-semibold text-white"
+                      >
+                        Confirmar escalamiento
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Triage */}
@@ -768,6 +996,37 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
               </button>
               {triageMsg && <p className="text-[11px] font-medium text-emerald-700">{triageMsg}</p>}
             </div>
+
+            {/* Escalation History (Phase 2) */}
+            {escalationHistory.length > 0 && (
+              <div className="space-y-2 rounded-2xl border border-slate-200 p-3.5 text-xs">
+                <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                  <ArrowUpRight className="h-3.5 w-3.5 text-violet-600" />
+                  <span>Historial de Escalamientos ({escalationHistory.length})</span>
+                </div>
+                <div className="space-y-1.5">
+                  {escalationHistory.map((e) => (
+                    <div
+                      key={e.id}
+                      className="rounded-xl border border-violet-100 bg-violet-50/40 p-2 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-violet-950">
+                          {e.escalation_type === "functional" ? "Funcional" : "Jerárquico"} (
+                          {e.from_level || "L1"} → {e.to_level || "L2"})
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {new Date(e.occurred_at).toLocaleString("es-PA")}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-600">
+                        Por <strong>{e.actor_name}</strong> · {e.reason || e.trigger_source}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Transition Audit Log (Phase 1) */}
             {transitionHistory.length > 0 && (

@@ -229,6 +229,7 @@ def request_catalog_item(
         requester=current_user,
         priority_code=resolved_prio,
         category_id=item.category_id,
+        service_item_id=item.id,
         client_ip=client_ip,
         device_name=device_name,
         custom_fields={"service_item_id": str(item.id), **payload.custom_fields},
