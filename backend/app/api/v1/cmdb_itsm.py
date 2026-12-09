@@ -3,18 +3,15 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.security import require_permission
+from app.core.security import get_current_user, require_permission
 from app.db.models import (
     AssetTicketLink,
-    ChangeRequest,
     CmdbAsset,
     CmdbAssetType,
     ErpRestConfig,
-    ProblemRecord,
-    ProblemTicketLink,
     User,
 )
 from app.db.session import get_db
@@ -54,18 +51,51 @@ class ErpConfigCreate(BaseModel):
     status_mapping: dict[str, str] | None = None
 
 
-class ProblemCreate(BaseModel):
-    title: str = Field(min_length=3, max_length=255)
-    root_cause: str | None = None
-    workaround: str | None = None
-    ticket_ids: list[uuid.UUID] = Field(default_factory=list)
+@router.get("/catalogs/{catalog_id}/cmdb/asset-types")
+def list_asset_types(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(CmdbAssetType)
+            .where(CmdbAssetType.catalog_id == catalog_id)
+            .order_by(CmdbAssetType.name.asc())
+        )
+    )
+    return [
+        {"id": str(r.id), "code": r.code, "name": r.name, "fields_schema": r.fields_schema}
+        for r in rows
+    ]
 
 
-class ChangeCreate(BaseModel):
-    title: str = Field(min_length=3, max_length=255)
-    change_type: Literal["estandar", "normal", "emergencia"] = "normal"
-    implementation_plan: str = Field(min_length=3)
-    rollback_plan: str = Field(min_length=3)
+@router.get("/catalogs/{catalog_id}/cmdb/assets")
+def list_assets(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(CmdbAsset)
+            .where(CmdbAsset.catalog_id == catalog_id)
+            .order_by(CmdbAsset.name.asc())
+        )
+    )
+    return [
+        {
+            "id": str(a.id),
+            "asset_tag": a.asset_tag,
+            "name": a.name,
+            "asset_type_code": a.asset_type_code,
+            "status": a.status,
+            "serial_number": a.serial_number,
+            "erp_external_id": a.erp_external_id,
+            "attributes": a.attributes,
+        }
+        for a in rows
+    ]
 
 
 @router.post("/catalogs/{catalog_id}/cmdb/asset-types/apply-defaults")
@@ -147,59 +177,3 @@ def create_erp_config(
     db.add(cfg)
     db.commit()
     return {"id": str(cfg.id), "name": cfg.name}
-
-
-@router.post("/catalogs/{catalog_id}/problems", status_code=status.HTTP_201_CREATED)
-def create_problem(
-    catalog_id: uuid.UUID,
-    payload: ProblemCreate,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_permission("tickets.work")),
-) -> dict[str, Any]:
-    count = (db.scalar(select(func.count()).select_from(ProblemRecord)) or 0) + 1
-    prb = ProblemRecord(
-        catalog_id=catalog_id,
-        problem_number=f"PRB-{count:04d}",
-        title=payload.title,
-        root_cause=payload.root_cause,
-        workaround=payload.workaround,
-    )
-    db.add(prb)
-    db.flush()
-    for tid in payload.ticket_ids:
-        db.add(ProblemTicketLink(problem_id=prb.id, ticket_id=tid))
-    db.commit()
-    return {"id": str(prb.id), "problem_number": prb.problem_number}
-
-
-@router.post("/catalogs/{catalog_id}/changes", status_code=status.HTTP_201_CREATED)
-def create_change(
-    catalog_id: uuid.UUID,
-    payload: ChangeCreate,
-    db: Session = Depends(get_db),
-    _: User = Depends(require_permission("tickets.work")),
-) -> dict[str, Any]:
-    count = (db.scalar(select(func.count()).select_from(ChangeRequest)) or 0) + 1
-    chg = ChangeRequest(
-        catalog_id=catalog_id,
-        change_number=f"CHG-{count:04d}",
-        **payload.model_dump(),
-    )
-    db.add(chg)
-    db.commit()
-    return {"id": str(chg.id), "change_number": chg.change_number, "status": chg.status}
-
-
-@router.post("/changes/{change_id}/approve-cab")
-def approve_change_cab(
-    change_id: uuid.UUID,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_permission("tickets.assign")),
-) -> dict[str, Any]:
-    chg = db.scalar(select(ChangeRequest).where(ChangeRequest.id == change_id))
-    if chg is None:
-        raise HTTPException(status_code=404, detail="Cambio no encontrado")
-    chg.status = "aprobado_cab"
-    chg.approved_by_id = current_user.id
-    db.commit()
-    return {"change_number": chg.change_number, "status": chg.status}

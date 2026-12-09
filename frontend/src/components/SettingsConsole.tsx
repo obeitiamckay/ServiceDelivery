@@ -6,6 +6,7 @@ import {
   FolderTree,
   Gauge,
   GitBranch,
+  GitPullRequest,
   History,
   Mail,
   Network,
@@ -23,6 +24,7 @@ import { GroupsAgentsEditor } from "./config/GroupsAgentsEditor";
 import { CategoriesCatalogEditor } from "./config/CategoriesCatalogEditor";
 import { EmailConfigEditor } from "./config/EmailConfigEditor";
 import { DirectoryConfigEditor } from "./config/DirectoryConfigEditor";
+import { ChangeWorkflowConfigEditor } from "./config/ChangeWorkflowConfigEditor";
 import { ConfigAuditViewer } from "./config/ConfigAuditViewer";
 
 interface SettingsConsoleProps {
@@ -41,6 +43,7 @@ type AdminSection =
   | "categories"
   | "email"
   | "directory"
+  | "changes_cab"
   | "cmdb"
   | "maint"
   | "audit";
@@ -60,6 +63,7 @@ const NAV_ITEMS: Array<{
   { key: "categories", label: "Categorías y Catálogo", icon: FolderTree, requiresCatalog: true },
   { key: "email", label: "Correo y Plantillas", icon: Mail },
   { key: "directory", label: "Directorio AD/LDAP", icon: Network },
+  { key: "changes_cab", label: "Cambios y CAB", icon: GitPullRequest, requiresCatalog: true },
   { key: "cmdb", label: "CMDB y Oracle ERP", icon: Database, requiresCatalog: true },
   { key: "maint", label: "Mantenimiento Servidor", icon: Terminal },
   { key: "audit", label: "Bitácora de Configuración", icon: History },
@@ -193,6 +197,13 @@ export function SettingsConsole({ catalogId, token, onConfigChanged }: SettingsC
                 catalogId={catalogId}
                 token={token}
                 onChanged={() => onConfigChanged?.()}
+              />
+            )}
+            {section === "changes_cab" && (
+              <ChangeWorkflowConfigEditor
+                catalogId={catalogId}
+                token={token}
+                onSaved={() => onConfigChanged?.()}
               />
             )}
             {section === "categories" && (

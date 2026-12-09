@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   AlertCircle,
+  Bug,
   CheckCircle2,
+  GitPullRequest,
   Inbox,
   Layers,
   LayoutGrid,
@@ -15,6 +17,8 @@ import { es } from "./i18n/es";
 import { AuthGate } from "./components/AuthGate";
 import { SetupWizard } from "./components/SetupWizard";
 import { TicketBoard } from "./components/TicketBoard";
+import { ProblemsBoard } from "./components/ProblemsBoard";
+import { ChangesBoard } from "./components/ChangesBoard";
 import { ServiceCatalogPortal } from "./components/ServiceCatalogPortal";
 import { RoleManager } from "./components/RoleManager";
 import { AnalyticsDashboard } from "./components/AnalyticsDashboard";
@@ -50,6 +54,8 @@ interface CatalogSummary {
 type ActiveView =
   | "dashboard"
   | "tickets"
+  | "problems"
+  | "changes"
   | "catalog"
   | "wizard"
   | "roles"
@@ -275,6 +281,8 @@ export function App() {
           {[
             { label: es.nav.inbox, icon: Inbox, view: "dashboard" as const },
             { label: es.nav.tickets, icon: Layers, view: "tickets" as const },
+            { label: "Problemas", icon: Bug, view: "problems" as const },
+            { label: "Cambios (CAB)", icon: GitPullRequest, view: "changes" as const },
             { label: "Catálogo de Servicios", icon: LayoutGrid, view: "catalog" as const },
             { label: es.nav.wizard, icon: Wand2, view: "wizard" as const },
             { label: "Roles e Intermedios", icon: Shield, view: "roles" as const },
@@ -391,6 +399,24 @@ export function App() {
         {activeView === "tickets" &&
           (selectedCatalogId ? (
             <TicketBoard catalogId={selectedCatalogId} token={token} />
+          ) : (
+            <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+            </div>
+          ))}
+
+        {activeView === "problems" &&
+          (selectedCatalogId ? (
+            <ProblemsBoard catalogId={selectedCatalogId} token={token} />
+          ) : (
+            <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+            </div>
+          ))}
+
+        {activeView === "changes" &&
+          (selectedCatalogId ? (
+            <ChangesBoard catalogId={selectedCatalogId} token={token} />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
               No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.

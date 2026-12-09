@@ -858,20 +858,40 @@ class ErpRestConfig(Base):
 
 
 class ProblemRecord(Base):
-    """Problem management record (PRB-0001) linking recurring incidents & root cause."""
+    """Problem management record (PRB-0001) with full ITIL lifecycle & incident linkage."""
 
     __tablename__ = "problem_records"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     catalog_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
     )
     problem_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    priority_code: Mapped[str] = mapped_column(String(32), nullable=False, default="media")
+    impact: Mapped[str | None] = mapped_column(String(24), nullable=True)
     root_cause: Mapped[str | None] = mapped_column(Text, nullable=True)
     workaround: Mapped[str | None] = mapped_column(Text, nullable=True)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="investigando")
+    known_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    solution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 'registrado' | 'investigando' | 'causa_raiz_conocida' | 'resuelto' | 'cerrado'
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="registrado", index=True)
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    support_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class ProblemTicketLink(Base):
@@ -885,27 +905,146 @@ class ProblemTicketLink(Base):
     )
 
 
+class ChangeTypeConfig(Base):
+    """Configurable workflow, CAB approvals, lead times, and window rules per change type."""
+
+    __tablename__ = "change_type_configs"
+    __table_args__ = (
+        UniqueConstraint("catalog_id", "change_type", name="uq_change_type_config_catalog"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    change_type: Mapped[str] = mapped_column(String(32), nullable=False)  # 'estandar' | 'normal' | 'emergencia'
+    display_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    requires_evaluation: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    requires_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    min_approvals_required: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    approver_user_ids: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    approver_role_codes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    min_lead_time_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    require_change_window: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allow_conflict_override: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    requires_post_impl_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    default_duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class ChangeWindow(Base):
+    """Scheduled maintenance (allowed) or blackout (freeze) change calendar window."""
+
+    __tablename__ = "change_windows"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    window_type: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="maintenance"
+    )  # 'maintenance' | 'blackout'
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    end_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ChangeRequest(Base):
-    """Change management record (CHG-0001) with implementation/rollback plans & CAB approval."""
+    """Change management record (CHG-0001) with configurable CAB lifecycle, calendar & CI links."""
 
     __tablename__ = "change_requests"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     catalog_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
     )
     change_number: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
     change_type: Mapped[str] = mapped_column(String(32), nullable=False, default="normal")
     implementation_plan: Mapped[str] = mapped_column(Text, nullable=False)
     rollback_plan: Mapped[str] = mapped_column(Text, nullable=False)
-    status: Mapped[str] = mapped_column(
-        String(32), nullable=False, default="solicitado"
-    )  # 'solicitado' | 'aprobado_cab' | 'implementado' | 'rechazado'
+    risk_level: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    impact_level: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    risk_assessment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    justification: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 'borrador' | 'evaluacion' | 'aprobacion' | 'aprobado' | 'programado' | 'implementacion' | 'revision_post' | 'cerrado' | 'rechazado' (+ legacy 'solicitado' | 'aprobado_cab')
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="borrador", index=True)
+    requester_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    assignee_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    support_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
     approved_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    change_window_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("change_windows.id", ondelete="SET NULL"), nullable=True
+    )
+    scheduled_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scheduled_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    actual_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    actual_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    post_impl_review: Mapped[str | None] = mapped_column(Text, nullable=True)
+    post_impl_result: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class ChangeApproval(Base):
+    """Individual CAB / approver decision on a ChangeRequest."""
+
+    __tablename__ = "change_approvals"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    change_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("change_requests.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    approver_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
+    comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ChangeTicketLink(Base):
+    __tablename__ = "change_ticket_links"
+
+    change_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("change_requests.id", ondelete="CASCADE"), primary_key=True
+    )
+    ticket_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), primary_key=True
+    )
+    relation_type: Mapped[str] = mapped_column(String(32), nullable=False, default="resuelve")
+
+
+class ChangeAssetLink(Base):
+    __tablename__ = "change_asset_links"
+
+    change_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("change_requests.id", ondelete="CASCADE"), primary_key=True
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cmdb_assets.id", ondelete="CASCADE"), primary_key=True
+    )
+    impact_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class ScheduledReport(Base):

@@ -45,6 +45,13 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 - **Asignación automática por cola (`support_groups.assignment_mode`):** configurable en vivo por grupo entre `manual`, `round_robin` (cursor persistente en PostgreSQL con bloqueo `SELECT ... FOR UPDATE`, seguro con múltiples workers) y `least_loaded` (agente activo con menos tickets abiertos). Siempre queda disponible la asignación manual (`POST /api/v1/tickets/{id}/assign`) y la auto-asignación bajo demanda (`POST /api/v1/tickets/{id}/auto-assign`).
 - **Reglas de negocio de asignación (`assignment_rules`):** editables desde Administración (`/api/v1/catalogs/{id}/assignment-rules`, con simulador `POST /assignment-rules/test` y bitácora en `config_audit_logs`), evaluadas por orden de prioridad (`apply_order`) según tipo de ticket, categoría/subcategoría (con herencia de categoría padre), servicio del catálogo, sitio/ubicación, departamento, solicitante o bandera VIP → grupo destino y/o agente directo.
 
+## Problemas y cambios con ciclo completo (Fase 4)
+
+- **Gestión de Problemas (`ProblemsBoard` + `/api/v1/problems`):** CRUD completo de lectura/edición y ciclo ITIL `registrado → investigando → causa_raiz_conocida` (con código de Error Conocido `KE-XXXX`, causa raíz y workaround obligatorios) `→ resuelto → cerrado`. Permite vincular/desvincular incidentes y **resolver en masa** todos los incidentes abiertos vinculados al resolver el problema (`POST /api/v1/problems/{id}/resolve-incidents` o checkbox integrado en la transición).
+- **Gestión de Cambios (`ChangesBoard` + `/api/v1/changes`):** ciclo completo `borrador → evaluacion → aprobacion` (votos CAB multi-aprobador y rechazo con motivo obligatorio → `rechazado`) `→ aprobado → programado → implementacion → revision_post → cerrado`, con vínculos cambio-ticket y cambio-activo CMDB.
+- **Flujos configurables por tipo (`change_type_configs`):** `estandar`, `normal` y `emergencia` se administran desde la UI (**Cambios y CAB**): aprobaciones requeridas, aprobadores/roles CAB, horas mínimas de antelación, exigencia de ventana, anulación de conflictos y revisión post-implementación (PIR).
+- **Calendario de cambios y detección de conflictos (`change_windows`):** soporta ventanas de mantenimiento y ventanas de congelamiento (`blackout`), detectando automáticamente solapamientos de horario sobre un mismo activo CMDB (`409 Conflict` / alerta visual en calendario).
+
 ## Despliegue y actualización en Rocky Linux 10
 
 ### Instalación inicial
