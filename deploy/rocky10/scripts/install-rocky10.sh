@@ -16,7 +16,11 @@ set -euo pipefail
 #   --offline-wheels <dir>   Ruta con wheels Python (modo sin internet)
 #   --repo-url <url>         URL del repositorio Git (default: obeitiamckay/ServiceDelivery)
 #   --branch <rama>          Rama Git a instalar (default: main)
-#   --domain <host-o-ip>     Dominio o IP para el certificado TLS (SAN)
+#   --domain <fqdn>          FQDN del servidor (ej. service.mayszl.com)
+#   --le-email <correo>      Correo para registro/avisos de Let's Encrypt
+#   --ssl-mode <modo>        dns | http | selfsigned | auto (default: auto si hay email, sino selfsigned)
+#   --dns-provider <prov>    Proveedor DNS acme.sh para DNS-01 (ej. dns_cf, dns_gd, dns_aws, dns_azure)
+#   --non-interactive        No pedir datos interactivos (usar flags/defaults)
 #   --db-password <clave>    Contraseña para rol PostgreSQL 'servicedesk'
 #   --clean-db               Recrea la BD 'servicedesk' vacía (DESTRUCTIVO)
 #   --skip-backup-test       Omite la prueba de backup al finalizar
@@ -26,6 +30,10 @@ OFFLINE_WHEELS=""
 REPO_URL="https://github.com/obeitiamckay/ServiceDelivery.git"
 BRANCH="main"
 TLS_DOMAIN=""
+LE_EMAIL=""
+SSL_MODE=""
+DNS_PROVIDER=""
+NON_INTERACTIVE=0
 DB_PASSWORD=""
 CLEAN_DB=0
 SKIP_BACKUP_TEST=0
@@ -37,11 +45,15 @@ while [[ $# -gt 0 ]]; do
     --repo-url)       REPO_URL="$2"; shift 2 ;;
     --branch)         BRANCH="$2"; shift 2 ;;
     --domain)         TLS_DOMAIN="$2"; shift 2 ;;
+    --le-email)       LE_EMAIL="$2"; shift 2 ;;
+    --ssl-mode)       SSL_MODE="$2"; shift 2 ;;
+    --dns-provider)   DNS_PROVIDER="$2"; shift 2 ;;
+    --non-interactive) NON_INTERACTIVE=1; shift ;;
     --db-password)    DB_PASSWORD="$2"; shift 2 ;;
     --clean-db)       CLEAN_DB=1; shift ;;
     --skip-backup-test) SKIP_BACKUP_TEST=1; shift ;;
     -h|--help)
-      sed -n '3,22p' "$0" 2>/dev/null || true
+      sed -n '3,26p' "$0" 2>/dev/null || true
       exit 0
       ;;
     *) echo "ERROR: Opción desconocida: $1" >&2; exit 1 ;;
@@ -64,6 +76,86 @@ fi
 
 mkdir -p /var/log/servicedelivery
 INSTALL_LOG="/var/log/servicedelivery/install_$(date +%Y%m%d_%H%M%S).log"
+
+# Preguntar FQDN y modo SSL si la ejecución es interactiva y no se pasaron flags
+if [[ "$NON_INTERACTIVE" -eq 0 && -t 0 && -z "$TLS_DOMAIN" ]]; then
+  echo ""
+  echo "=== Configuración de Dominio (FQDN) y Certificado SSL/TLS ==="
+  DEFAULT_HOST="$(hostname -f 2>/dev/null || echo service.mayszl.com)"
+  read -r -p "Ingresa el FQDN del servidor [${DEFAULT_HOST}]: " INPUT_DOMAIN
+  TLS_DOMAIN="${INPUT_DOMAIN:-$DEFAULT_HOST}"
+
+  if [[ -z "$SSL_MODE" && -z "$OFFLINE_WHEELS" ]]; then
+    echo "Selecciona el método de certificado SSL/TLS:"
+    echo "  1) Let's Encrypt DNS-01 gratuito y auto-renovable (recomendado para servidor interno / 443 directo)"
+    echo "  2) Let's Encrypt HTTP-01 gratuito y auto-renovable (requiere puerto 80 público)"
+    echo "  3) Certificado local autofirmado con SAN (activar Let's Encrypt después)"
+    read -r -p "Opción [1/2/3, default 1]: " SSL_CHOICE
+    case "${SSL_CHOICE:-1}" in
+      1) SSL_MODE="dns" ;;
+      2) SSL_MODE="http" ;;
+      *) SSL_MODE="selfsigned" ;;
+    esac
+  fi
+
+  if [[ "$SSL_MODE" == "dns" || "$SSL_MODE" == "http" ]]; then
+    if [[ -z "$LE_EMAIL" ]]; then
+      read -r -p "Correo para Let's Encrypt (avisos/renovación) [infraestructura@${TLS_DOMAIN#*.}]: " INPUT_EMAIL
+      LE_EMAIL="${INPUT_EMAIL:-infraestructura@${TLS_DOMAIN#*.}}"
+    fi
+  fi
+
+  if [[ "$SSL_MODE" == "dns" && -z "$DNS_PROVIDER" ]]; then
+    echo "Proveedor DNS para validación DNS-01 (acme.sh):"
+    echo "  1) Cloudflare (dns_cf)     2) GoDaddy (dns_gd)"
+    echo "  3) AWS Route53 (dns_aws)   4) Azure DNS (dns_azure)"
+    echo "  5) Otro código acme.sh (ej. dns_namecheap, dns_nsupdate)"
+    read -r -p "Proveedor [1-5]: " PROV_CHOICE
+    case "$PROV_CHOICE" in
+      1) DNS_PROVIDER="dns_cf" ;;
+      2) DNS_PROVIDER="dns_gd" ;;
+      3) DNS_PROVIDER="dns_aws" ;;
+      4) DNS_PROVIDER="dns_azure" ;;
+      5) read -r -p "Código de proveedor acme.sh (ej. dns_dp): " DNS_PROVIDER ;;
+      *) SSL_MODE="selfsigned" ;;
+    esac
+
+    if [[ -n "$DNS_PROVIDER" && ! -f /etc/servicedelivery/ssl-dns.env ]]; then
+      mkdir -p /etc/servicedelivery
+      case "$DNS_PROVIDER" in
+        dns_cf)
+          read -r -s -p "Cloudflare API Token (CF_Token con permiso Zone:DNS:Edit): " CF_TOKEN; echo ""
+          printf 'CF_Token="%s"\n' "$CF_TOKEN" > /etc/servicedelivery/ssl-dns.env
+          ;;
+        dns_gd)
+          read -r -p "GoDaddy API Key (GD_Key): " GD_KEY
+          read -r -s -p "GoDaddy API Secret (GD_Secret): " GD_SECRET; echo ""
+          printf 'GD_Key="%s"\nGD_Secret="%s"\n' "$GD_KEY" "$GD_SECRET" > /etc/servicedelivery/ssl-dns.env
+          ;;
+        dns_aws)
+          read -r -p "AWS_ACCESS_KEY_ID: " AWS_K
+          read -r -s -p "AWS_SECRET_ACCESS_KEY: " AWS_S; echo ""
+          printf 'AWS_ACCESS_KEY_ID="%s"\nAWS_SECRET_ACCESS_KEY="%s"\n' "$AWS_K" "$AWS_S" > /etc/servicedelivery/ssl-dns.env
+          ;;
+        *)
+          echo "  Guarda las variables del proveedor ${DNS_PROVIDER} en /etc/servicedelivery/ssl-dns.env"
+          ;;
+      esac
+      [[ -f /etc/servicedelivery/ssl-dns.env ]] && chmod 600 /etc/servicedelivery/ssl-dns.env
+    fi
+  fi
+fi
+
+if [[ -z "$SSL_MODE" ]]; then
+  if [[ -n "$DNS_PROVIDER" && -n "$LE_EMAIL" ]]; then
+    SSL_MODE="dns"
+  elif [[ -n "$LE_EMAIL" && -z "$OFFLINE_WHEELS" ]]; then
+    SSL_MODE="auto"
+  else
+    SSL_MODE="selfsigned"
+  fi
+fi
+
 exec > >(tee -a "$INSTALL_LOG") 2>&1
 
 log "[0/10] Validaciones previas del servidor (log: $INSTALL_LOG)..."
@@ -412,17 +504,19 @@ log "[6/10] Configurando certificado TLS (con SAN) y archivos de entorno..."
 SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo 127.0.0.1)"
 CERT_CN="${TLS_DOMAIN:-$(hostname -f 2>/dev/null || echo servicedelivery.local)}"
 
-if [[ ! -f /etc/servicedelivery/ssl/servicedelivery.crt || ! -f /etc/servicedelivery/ssl/servicedelivery.key ]]; then
-  SAN_ENTRIES="DNS:${CERT_CN},DNS:localhost,IP:127.0.0.1"
-  if [[ "$SERVER_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ && "$SERVER_IP" != "127.0.0.1" ]]; then
-    SAN_ENTRIES="${SAN_ENTRIES},IP:${SERVER_IP}"
+# Configurar hostname del sistema si se proporcionó un FQDN válido
+if [[ -n "$TLS_DOMAIN" && "$TLS_DOMAIN" == *.* && ! "$TLS_DOMAIN" =~ ^[0-9.]+$ ]]; then
+  hostnamectl set-hostname "$TLS_DOMAIN" 2>/dev/null || true
+  if ! grep -qE "\s${TLS_DOMAIN}(\s|$)" /etc/hosts 2>/dev/null; then
+    echo "127.0.0.1 ${TLS_DOMAIN}" >> /etc/hosts
   fi
-  openssl req -x509 -nodes -days 825 -newkey rsa:2048 \
-    -keyout /etc/servicedelivery/ssl/servicedelivery.key \
-    -out /etc/servicedelivery/ssl/servicedelivery.crt \
-    -subj "/CN=${CERT_CN}" \
-    -addext "subjectAltName=${SAN_ENTRIES}"
-  ok "Certificado TLS generado (CN=${CERT_CN}, SAN=${SAN_ENTRIES})."
+  ok "Hostname configurado: ${TLS_DOMAIN}"
+fi
+
+# Generar certificado base (SAN con FQDN) para que Nginx arranque siempre sin fallos;
+# si se solicitó Let's Encrypt (dns/http/auto), se emitirá y reemplazará en el paso [9/10].
+if [[ ! -f /etc/servicedelivery/ssl/servicedelivery.crt || ! -f /etc/servicedelivery/ssl/servicedelivery.key ]]; then
+  bash /opt/servicedelivery/scripts/setup-ssl.sh --domain "$CERT_CN" --mode selfsigned
 else
   ok "Certificado TLS existente conservado."
 fi
@@ -474,6 +568,11 @@ set +a
 ALEMBIC_REV="$(/opt/servicedelivery/venv/bin/alembic current | head -n 1)"
 ok "Esquema actualizado: ${ALEMBIC_REV}"
 
+# Actualizar base_url inicial en system_settings si se proporcionó FQDN
+if [[ -n "$TLS_DOMAIN" ]]; then
+  su - postgres -c "psql -d servicedesk -c \"UPDATE system_settings SET base_url = 'https://${TLS_DOMAIN}' WHERE base_url IS NULL OR base_url = '' OR base_url LIKE 'http://localhost%';\"" >/dev/null 2>&1 || true
+fi
+
 # ------------------------------------------------------------------------------
 # [8/10] Nginx (Sin Conflictos), systemd, cron y sudoers Validados
 # ------------------------------------------------------------------------------
@@ -514,7 +613,11 @@ PYEOF
   ok "Bloque server por defecto en /etc/nginx/nginx.conf neutralizado."
 fi
 
+mkdir -p /var/www/certbot
 cp "$APP_ROOT/deploy/rocky10/nginx/servicedelivery.conf" /etc/nginx/conf.d/servicedelivery.conf
+if [[ -n "$TLS_DOMAIN" ]]; then
+  sed -i "s/server_name _;/server_name ${TLS_DOMAIN} _;/g" /etc/nginx/conf.d/servicedelivery.conf
+fi
 if ! nginx -t; then
   warn "Error en configuración Nginx; restaurando /etc/nginx/nginx.conf desde respaldo..."
   cp /etc/nginx/nginx.conf.servicedelivery.bak /etc/nginx/nginx.conf
@@ -584,6 +687,17 @@ systemctl daemon-reload
 systemctl enable --now servicedelivery-api.service servicedelivery-scheduler.timer servicedelivery-sidecar.service nginx
 systemctl restart servicedelivery-api.service servicedelivery-sidecar.service nginx
 
+# Emitir / configurar certificado Let's Encrypt auto-renovable si se solicitó
+if [[ "$SSL_MODE" == "dns" || "$SSL_MODE" == "http" || "$SSL_MODE" == "auto" ]]; then
+  if [[ -z "$OFFLINE_WHEELS" ]]; then
+    SSL_ARGS=(--domain "$CERT_CN" --mode "$SSL_MODE")
+    [[ -n "$LE_EMAIL" ]] && SSL_ARGS+=(--email "$LE_EMAIL")
+    [[ -n "$DNS_PROVIDER" ]] && SSL_ARGS+=(--dns-provider "$DNS_PROVIDER")
+    bash /opt/servicedelivery/scripts/setup-ssl.sh "${SSL_ARGS[@]}" || \
+      warn "No se completó Let's Encrypt ahora; el servicio queda operativo con TLS local SAN. Puedes reintentar con: sudo bash /opt/servicedelivery/scripts/setup-ssl.sh --domain ${CERT_CN} --email ${LE_EMAIL:-infraestructura@mayszl.com} --mode dns --dns-provider <proveedor>"
+  fi
+fi
+
 # ------------------------------------------------------------------------------
 # [10/10] Verificación Post-Instalación Automática (Smoke Tests)
 # ------------------------------------------------------------------------------
@@ -629,8 +743,9 @@ echo ""
 echo "========================================================================"
 echo "  ServiceDelivery ITSM instalado y verificado correctamente en Rocky 10"
 echo "========================================================================"
-echo "  App Principal (HTTPS): https://${SERVER_IP}/"
-echo "  Sidecar Ops   (HTTPS): https://${SERVER_IP}:5000/"
+echo "  App Principal (HTTPS): https://${CERT_CN}/ (IP: https://${SERVER_IP}/)"
+echo "  Sidecar Ops   (HTTPS): https://${CERT_CN}:5000/"
+echo "  Modo SSL/TLS         : ${SSL_MODE} (script: /opt/servicedelivery/scripts/setup-ssl.sh)"
 echo "  Esquema DB (Alembic) : ${ALEMBIC_REV}"
 echo "  Log de instalación   : ${INSTALL_LOG}"
 echo "========================================================================"

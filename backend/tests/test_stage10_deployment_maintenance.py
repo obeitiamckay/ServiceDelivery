@@ -61,6 +61,7 @@ def test_rocky10_packaging_files_and_https_ports_exist():
 
     for script_name in (
         "install-rocky10.sh",
+        "setup-ssl.sh",
         "upgrade-rocky10.sh",
         "backup-db.sh",
         "build-offline-bundle.sh",

@@ -80,10 +80,12 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 ```bash
 curl -fsSL https://raw.githubusercontent.com/obeitiamckay/ServiceDelivery/main/deploy/rocky10/scripts/install-rocky10.sh | sudo bash
 ```
-También puedes pasar opciones (por ejemplo, dominio TLS propio o rama):
+Al ejecutarse de forma interactiva, pregunta automáticamente el **FQDN** (ej. `service.mayszl.com`), el **correo** y el **método SSL/TLS**. También admite ejecución 100% desatendida con flags:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/obeitiamckay/ServiceDelivery/main/deploy/rocky10/scripts/install-rocky10.sh | sudo bash -s -- --domain itsm.empresa.com
+curl -fsSL https://raw.githubusercontent.com/obeitiamckay/ServiceDelivery/main/deploy/rocky10/scripts/install-rocky10.sh | \
+  sudo bash -s -- --non-interactive --domain service.mayszl.com --le-email infraestructura@mayszl.com --ssl-mode dns --dns-provider dns_cf
 ```
+- **SSL/TLS gratuito y auto-renovable ([setup-ssl.sh](deploy/rocky10/scripts/setup-ssl.sh)):** basado en `acme.sh` + Let's Encrypt con `servicedelivery-ssl-renew.timer` (renovación automática diaria cada 60 días y recarga sin caída de Nginx `:443` y Sidecar `:5000`). Soporta **DNS-01** (servidores internos / puerto 443 directo sin puerto 80 público), **HTTP-01** (puerto 80 público) y respaldo automático con certificado local SAN.
 El instalador todo-en-uno ([install-rocky10.sh](deploy/rocky10/scripts/install-rocky10.sh)) realiza automáticamente:
 - **Validaciones previas (preflight):** usuario `root`, disco libre ≥ 2 GB, puertos `80`/`443` (neutraliza Apache `httpd` si compite), conectividad HTTPS y registro completo en `/var/log/servicedelivery/install_*.log`.
 - **Detección dinámica de versiones:** Python ≥ 3.12 (3.12 / 3.13 / 3.14), PostgreSQL nativo o PGDG (16 / 17 / 18+ con `pg_hba.conf` en `scram-sha-256` verificado por TCP) y Node.js ≥ 20 (con descarga automática de Node 22 LTS y symlinks en `/usr/local/bin` si falta o falla `c-ares`).
