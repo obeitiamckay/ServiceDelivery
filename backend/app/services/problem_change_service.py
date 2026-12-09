@@ -29,14 +29,13 @@ from app.db.models import (
     ProblemRecord,
     ProblemTicketLink,
     Role,
-    SystemSetting,
     Ticket,
-    TicketSequence,
     TicketStatus,
     TicketTransitionLog,
     User,
     UserCatalogRole,
 )
+from app.services.numbering_service import next_atomic_number
 
 # ---------------------------------------------------------------------------
 # Problem Lifecycle Rules
@@ -175,35 +174,8 @@ class ChangeConflictError(ValueError):
 
 
 def next_entity_number(db: Session, catalog_id: uuid.UUID, entity_key: str) -> str:
-    """Atomic transactional numbering using ticket_sequences (SELECT ... FOR UPDATE)."""
-    sys_settings = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
-    numbering = (sys_settings.numbering_config or {}) if sys_settings else {}
-    cfg = numbering.get(entity_key) or {}
-    default_prefixes = {
-        "incidente": "INC",
-        "solicitud": "SOL",
-        "problema": "PRB",
-        "cambio": "CHG",
-        "known_error": "KE",
-    }
-    prefix = str(cfg.get("prefix") or default_prefixes.get(entity_key, "REC")).upper()
-    padding = max(1, int(cfg.get("padding") or 4))
-
-    seq = db.scalar(
-        select(TicketSequence)
-        .where(
-            TicketSequence.catalog_id == catalog_id,
-            TicketSequence.ticket_type == entity_key,
-        )
-        .with_for_update()
-    )
-    if seq is None:
-        seq = TicketSequence(catalog_id=catalog_id, ticket_type=entity_key, last_number=1)
-        db.add(seq)
-    else:
-        seq.last_number += 1
-    db.flush()
-    return f"{prefix}-{seq.last_number:0{padding}d}"
+    """Atomic transactional numbering using PostgreSQL ON CONFLICT DO UPDATE RETURNING."""
+    return next_atomic_number(db, catalog_id, entity_key)
 
 
 # ---------------------------------------------------------------------------

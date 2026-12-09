@@ -68,6 +68,12 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 - **CMDB con relaciones, impacto y auto-vínculo (`CmdbBoard` + `/api/v1/cmdb`):** relaciones dirigidas entre CIs (`depende_de`, `conecta_con`, `aloja_a`, `respalda_a`), análisis transitivo de **impacto en servicios de negocio** (`GET /cmdb/assets/{id}/impact`), historial de cambios y tickets por CI, y **vínculo automático ticket-CI** al crear un ticket (por nombre de equipo, mención de etiqueta CI o propietario del activo).
 - **Gestión de licencias ligada a la CMDB (`cmdb_licenses`):** control de asientos totales/usados/disponibles, alertas de vencimiento (`activa`/`por_vencer`/`vencida`) y asignación/liberación de licencias a usuarios o activos CMDB.
 
+## Motor de reglas de workflow, portal de autoservicio y numeración atómica (Fase 7)
+
+- **Motor de reglas de workflow sin código (`WorkflowRulesEditor` + `/api/v1/catalogs/{id}/rules`):** editable desde **Administración → Motor de Workflow** (con bitácora en `config_audit_logs`), soporta eventos `on_create` y `on_update`, condiciones combinables (tipo, categoría con herencia padre, prioridad, estado, texto en título/descripción, sitio/departamento, VIP) y acciones múltiples (asignar a grupo/agente, cambiar prioridad/estado, notificar por correo/in-app, nota interna automática, etiquetas y `stop_on_match`).
+- **Portal de Autoservicio (`SelfServicePortal` + `GET /api/v1/catalogs/{id}/portal/my-tickets`):** experiencia dedicada para el usuario final con **"Mis Tickets"** (barra de progreso visual, mensajes públicos, aprobación/rechazo de solución y encuesta CSAT en línea), **Catálogo de Servicios / Reporte Rápido** (con sugerencias automáticas de KB) y **Base de Conocimiento Pública**.
+- **Numeración atómica concurrente (`numbering_service.py`):** toda la numeración (`INC`, `SOL`, `PRB`, `CHG`, `KE`, `KB`) utiliza `INSERT ... ON CONFLICT (catalog_id, ticket_type) DO UPDATE ... RETURNING` en PostgreSQL, eliminando colisiones incluso en creaciones simultáneas sobre tablas vacías y con múltiples workers.
+
 ## Despliegue y actualización en Rocky Linux 10
 
 ### Instalación inicial

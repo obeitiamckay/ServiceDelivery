@@ -14,6 +14,7 @@ import {
   Star,
   Terminal,
   Users,
+  Zap,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { OrganizationConfigEditor } from "./config/OrganizationConfigEditor";
@@ -27,6 +28,7 @@ import { EmailConfigEditor } from "./config/EmailConfigEditor";
 import { DirectoryConfigEditor } from "./config/DirectoryConfigEditor";
 import { ChangeWorkflowConfigEditor } from "./config/ChangeWorkflowConfigEditor";
 import { ProductivityConfigEditor } from "./config/ProductivityConfigEditor";
+import { WorkflowRulesEditor } from "./config/WorkflowRulesEditor";
 import { ConfigAuditViewer } from "./config/ConfigAuditViewer";
 
 interface SettingsConsoleProps {
@@ -47,6 +49,7 @@ type AdminSection =
   | "directory"
   | "changes_cab"
   | "productivity"
+  | "workflows"
   | "cmdb"
   | "maint"
   | "audit";
@@ -68,6 +71,7 @@ const NAV_ITEMS: Array<{
   { key: "directory", label: "Directorio AD/LDAP", icon: Network },
   { key: "changes_cab", label: "Cambios y CAB", icon: GitPullRequest, requiresCatalog: true },
   { key: "productivity", label: "Productividad y CSAT", icon: Star, requiresCatalog: true },
+  { key: "workflows", label: "Motor de Workflow", icon: Zap, requiresCatalog: true },
   { key: "cmdb", label: "CMDB y Oracle ERP", icon: Database, requiresCatalog: true },
   { key: "maint", label: "Mantenimiento Servidor", icon: Terminal },
   { key: "audit", label: "Bitácora de Configuración", icon: History },
@@ -215,6 +219,13 @@ export function SettingsConsole({ catalogId, token, onConfigChanged }: SettingsC
                 catalogId={catalogId}
                 token={token}
                 onSaved={() => onConfigChanged?.()}
+              />
+            )}
+            {section === "workflows" && (
+              <WorkflowRulesEditor
+                catalogId={catalogId}
+                token={token}
+                onChanged={() => onConfigChanged?.()}
               />
             )}
             {section === "categories" && (

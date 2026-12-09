@@ -27,6 +27,7 @@ from app.db.models import (
 )
 from app.services.assignment_service import auto_assign_ticket
 from app.services.kb_cmdb_service import auto_link_ticket_cis
+from app.services.numbering_service import next_atomic_number
 from app.services.schedule_calculator import compute_sla_seconds, compute_working_seconds
 from app.services.sla_policy_service import apply_sla_policy_to_ticket
 
@@ -143,28 +144,7 @@ class TicketService:
         self.db = db
 
     def _next_ticket_number(self, catalog_id: uuid.UUID, ticket_type: str) -> str:
-        sys_settings = self.db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
-        numbering = (sys_settings.numbering_config or {}) if sys_settings else {}
-        type_cfg = numbering.get(ticket_type) or {}
-        default_prefix = "INC" if ticket_type == "incidente" else "SOL"
-        prefix = str(type_cfg.get("prefix") or default_prefix).upper()
-        padding = max(1, int(type_cfg.get("padding") or 4))
-
-        seq = self.db.scalar(
-            select(TicketSequence)
-            .where(
-                TicketSequence.catalog_id == catalog_id,
-                TicketSequence.ticket_type == ticket_type,
-            )
-            .with_for_update()
-        )
-        if seq is None:
-            seq = TicketSequence(catalog_id=catalog_id, ticket_type=ticket_type, last_number=1)
-            self.db.add(seq)
-        else:
-            seq.last_number += 1
-        self.db.flush()
-        return f"{prefix}-{seq.last_number:0{padding}d}"
+        return next_atomic_number(self.db, catalog_id, ticket_type)
 
     def _get_schedule(self, catalog_id: uuid.UUID) -> CatalogSchedule | None:
         return self.db.scalar(

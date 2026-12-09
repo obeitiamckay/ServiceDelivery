@@ -13,6 +13,7 @@ import {
   LogOut,
   Settings,
   Shield,
+  Sparkles,
   Wand2,
 } from "lucide-react";
 import { es } from "./i18n/es";
@@ -23,6 +24,7 @@ import { ProblemsBoard } from "./components/ProblemsBoard";
 import { ChangesBoard } from "./components/ChangesBoard";
 import { KnowledgeBaseBoard } from "./components/KnowledgeBaseBoard";
 import { CmdbBoard } from "./components/CmdbBoard";
+import { SelfServicePortal } from "./components/SelfServicePortal";
 import { ServiceCatalogPortal } from "./components/ServiceCatalogPortal";
 import { RoleManager } from "./components/RoleManager";
 import { AnalyticsDashboard } from "./components/AnalyticsDashboard";
@@ -57,6 +59,7 @@ interface CatalogSummary {
 
 type ActiveView =
   | "dashboard"
+  | "portal"
   | "tickets"
   | "problems"
   | "changes"
@@ -286,6 +289,7 @@ export function App() {
         <nav className="flex-1 space-y-1 text-sm">
           {[
             { label: es.nav.inbox, icon: Inbox, view: "dashboard" as const },
+            { label: "Portal Autoservicio", icon: Sparkles, view: "portal" as const },
             { label: es.nav.tickets, icon: Layers, view: "tickets" as const },
             { label: "Problemas", icon: Bug, view: "problems" as const },
             { label: "Cambios (CAB)", icon: GitPullRequest, view: "changes" as const },
@@ -403,6 +407,15 @@ export function App() {
             onConfigChanged={refreshData}
           />
         )}
+
+        {activeView === "portal" &&
+          (selectedCatalogId ? (
+            <SelfServicePortal catalogId={selectedCatalogId} token={token} />
+          ) : (
+            <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+            </div>
+          ))}
 
         {activeView === "tickets" &&
           (selectedCatalogId ? (

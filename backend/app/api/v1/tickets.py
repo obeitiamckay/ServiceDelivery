@@ -274,6 +274,44 @@ def get_client_context(
     }
 
 
+@router.get("/catalogs/{catalog_id}/portal/my-tickets")
+def list_portal_my_tickets(
+    catalog_id: uuid.UUID,
+    status_code: str | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Self-service portal endpoint: returns only tickets requested by the logged-in user."""
+    stmt = select(Ticket).where(
+        Ticket.catalog_id == catalog_id,
+        Ticket.requester_id == current_user.id,
+    )
+    if status_code and status_code != "all":
+        stmt = stmt.where(Ticket.status_code == status_code)
+    tickets = list(db.scalars(stmt.order_by(Ticket.created_at.desc())))
+    statuses_map = {
+        s.code: s.name
+        for s in db.scalars(select(TicketStatus).where(TicketStatus.catalog_id == catalog_id))
+    }
+    stage_map = {
+        "nuevo": 1,
+        "reabierto": 2,
+        "en_progreso": 2,
+        "espera_usuario": 3,
+        "espera_proveedor": 3,
+        "resuelto": 4,
+        "cerrado": 5,
+        "cancelado": 5,
+    }
+    out = []
+    for t in tickets:
+        item = _serialize_ticket(t, db=db)
+        item["status_name"] = statuses_map.get(t.status_code, t.status_code)
+        item["progress_stage"] = stage_map.get(t.status_code, 2)
+        out.append(item)
+    return out
+
+
 @router.get("/catalogs/{catalog_id}/queues")
 def list_catalog_queues(
     catalog_id: uuid.UUID,
@@ -596,6 +634,7 @@ def transition_ticket_status(
             actor=current_user,
             transition_fields=transition_fields,
         )
+        AutomationService(db).run_rules(ticket.catalog_id, "on_update", updated)
         db.commit()
     except (TechnicianCannotCloseError, TransitionRoleForbiddenError) as exc:
         db.rollback()
@@ -655,8 +694,9 @@ def triage_ticket(
         assignee_id=payload.assignee_id,
         custom_fields=payload.custom_fields,
     )
+    AutomationService(db).run_rules(ticket.catalog_id, "on_update", updated)
     db.commit()
-    return _serialize_ticket(updated)
+    return _serialize_ticket(updated, db=db)
 
 
 @router.put("/catalogs/{catalog_id}/triage-rules")
