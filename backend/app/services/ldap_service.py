@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ldap3 import ALL, SUBTREE, Connection, Server
-from sqlalchemy import select
+from ldap3.utils.conv import escape_filter_chars
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
@@ -12,7 +13,11 @@ from app.db.models import (
     AdGroupRoleMapping,
     AdRoom,
     LifecycleAuditEvent,
+    Role,
+    SupportGroup,
+    SupportGroupMember,
     User,
+    UserCatalogRole,
 )
 from app.services.rbac_service import RbacService, TechnicianLimitReachedError
 
@@ -342,4 +347,162 @@ class LdapService:
             "rooms_synced": rooms_synced,
             "roles_assigned": roles_assigned,
             "warnings": role_warnings,
+        }
+
+    def search_security_groups(
+        self, domain: AdDomain, *, query: str = "", limit: int = 30
+    ) -> list[dict[str, Any]]:
+        """Read-only LDAP search of AD security groups matching query."""
+        conn = self.connection_factory(domain, None, None)
+        term = escape_filter_chars(query.strip())
+        ldap_filter = (
+            f"(&(objectClass=group)(|(cn=*{term}*)(sAMAccountName=*{term}*)))"
+            if term
+            else "(objectClass=group)"
+        )
+        results: list[dict[str, Any]] = []
+        try:
+            conn.search(
+                domain.base_dn,
+                ldap_filter,
+                search_scope=SUBTREE,
+                attributes=["cn", "description", "sAMAccountName"],
+                size_limit=max(1, min(limit, 100)),
+            )
+            for entry in conn.entries:
+                cn = _attr_str(entry, "cn") or _attr_str(entry, "sAMAccountName") or ""
+                if not cn:
+                    continue
+                results.append(
+                    {
+                        "dn": str(entry.entry_dn),
+                        "cn": cn,
+                        "description": _attr_str(entry, "description"),
+                    }
+                )
+        finally:
+            conn.unbind()
+        results.sort(key=lambda g: g["cn"].lower())
+        return results[:limit]
+
+    def sync_support_group_members(
+        self, domain: AdDomain, group: SupportGroup
+    ) -> dict[str, Any]:
+        """Read-only LDAP lookup of an AD security group's members -> syncs SupportGroupMember & agent roles."""
+        if not group.ad_group_dn:
+            raise ValueError("El grupo de soporte no tiene un Grupo de Seguridad AD vinculado.")
+
+        conn = self.connection_factory(domain, None, None)
+        rbac = RbacService(self.db)
+        roles = {r.code: r for r in rbac.seed_system_roles()}
+        tech_role = roles["technician"]
+        escaped_group_dn = escape_filter_chars(group.ad_group_dn)
+        user_attrs = [
+            "sAMAccountName",
+            "userPrincipalName",
+            "mail",
+            "displayName",
+            "department",
+            "physicalDeliveryOfficeName",
+            "ipPhone",
+            "telephoneNumber",
+            "manager",
+        ]
+
+        synced_users: list[User] = []
+        warnings: list[str] = []
+        try:
+            conn.search(
+                domain.base_dn,
+                f"(&(objectClass=user)(memberOf={escaped_group_dn}))",
+                search_scope=SUBTREE,
+                attributes=user_attrs,
+            )
+            for entry in conn.entries:
+                upn = (_attr_str(entry, "userPrincipalName") or _attr_str(entry, "mail") or "").lower()
+                if not upn:
+                    sam = _attr_str(entry, "sAMAccountName")
+                    if sam:
+                        upn = f"{sam}@{domain.domain_name}".lower()
+                    else:
+                        continue
+                user_dn = str(entry.entry_dn)
+                user = self.db.scalar(select(User).where(User.upn == upn))
+                if user is None:
+                    user = User(
+                        username=_attr_str(entry, "sAMAccountName") or upn.split("@")[0],
+                        upn=upn,
+                        display_name=_attr_str(entry, "displayName") or upn,
+                        auth_source="ldap",
+                    )
+                    self.db.add(user)
+                user.email = _attr_str(entry, "mail") or user.email or upn
+                user.display_name = _attr_str(entry, "displayName") or user.display_name
+                user.department = _attr_str(entry, "department") or user.department
+                user.location = _attr_str(entry, "physicalDeliveryOfficeName") or user.location
+                user.ip_phone = (
+                    _attr_str(entry, "ipPhone")
+                    or _attr_str(entry, "telephoneNumber")
+                    or user.ip_phone
+                )
+                user.distinguished_name = user_dn
+                user.manager_dn = _attr_str(entry, "manager") or user.manager_dn
+                self.db.flush()
+                synced_users.append(user)
+
+                # Ensure member has an authorized support role in this catalog
+                has_support_role = self.db.scalar(
+                    select(UserCatalogRole)
+                    .join(Role, Role.id == UserCatalogRole.role_id)
+                    .where(
+                        UserCatalogRole.user_id == user.id,
+                        or_(
+                            Role.is_technician_role.is_(True),
+                            Role.code.in_(("admin_global", "supervisor", "technician")),
+                        ),
+                        or_(
+                            UserCatalogRole.catalog_id == group.catalog_id,
+                            UserCatalogRole.catalog_id.is_(None),
+                        ),
+                    )
+                )
+                if has_support_role is None:
+                    try:
+                        rbac.assign_user_role(
+                            user_id=user.id,
+                            role_id=tech_role.id,
+                            catalog_id=group.catalog_id,
+                            assigned_via="ad_group",
+                        )
+                    except TechnicianLimitReachedError as exc:
+                        warnings.append(f"{upn}: {exc}")
+        finally:
+            conn.unbind()
+
+        # Replace group membership with synced AD security group members
+        self.db.execute(delete(SupportGroupMember).where(SupportGroupMember.group_id == group.id))
+        seen_ids: set[Any] = set()
+        for u in synced_users:
+            if u.id not in seen_ids:
+                seen_ids.add(u.id)
+                self.db.add(SupportGroupMember(group_id=group.id, user_id=u.id, is_lead=False))
+        self.db.flush()
+
+        return {
+            "group_id": str(group.id),
+            "group_name": group.name,
+            "ad_group_dn": group.ad_group_dn,
+            "ad_group_name": group.ad_group_name,
+            "synced_count": len(seen_ids),
+            "warnings": warnings,
+            "members": [
+                {
+                    "user_id": str(u.id),
+                    "upn": u.upn,
+                    "display_name": u.display_name,
+                    "email": u.email,
+                    "department": u.department,
+                }
+                for u in synced_users
+            ],
         }

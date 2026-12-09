@@ -34,9 +34,48 @@ class SystemSetting(Base):
     time_format: Mapped[str] = mapped_column(String(16), nullable=False, default="24h")
     currency: Mapped[str] = mapped_column(String(8), nullable=False, default="USD")
     base_url: Mapped[str] = mapped_column(
-        String(512), nullable=False, default="http://localhost:5173"
+        String(512), nullable=False, default="https://service.mayszl.com"
     )
     default_notification_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    show_sla_to_end_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    attachment_policy: Mapped[dict[str, Any]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: {
+            "max_file_mb": 10,
+            "max_files_per_request": 5,
+            "allowed_extensions": [
+                "png",
+                "jpg",
+                "jpeg",
+                "webp",
+                "gif",
+                "pdf",
+                "txt",
+                "csv",
+                "docx",
+                "xlsx",
+                "mp4",
+                "webm",
+            ],
+            "blocked_extensions": [
+                "exe",
+                "msi",
+                "bat",
+                "cmd",
+                "ps1",
+                "sh",
+                "js",
+                "vbs",
+                "html",
+                "htm",
+                "svg",
+                "php",
+                "jar",
+                "scr",
+            ],
+        },
+    )
     numbering_config: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
         nullable=False,
@@ -1221,6 +1260,8 @@ class SupportGroup(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    ad_group_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    ad_group_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

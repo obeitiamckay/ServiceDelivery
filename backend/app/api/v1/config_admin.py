@@ -129,6 +129,8 @@ class SupportGroupCreate(BaseModel):
     supervisor_user_id: uuid.UUID | None = None
     assignment_mode: Literal["manual", "round_robin", "least_loaded"] = "manual"
     email: str | None = None
+    ad_group_dn: str | None = None
+    ad_group_name: str | None = None
     is_active: bool = True
 
 
@@ -139,6 +141,8 @@ class SupportGroupUpdate(BaseModel):
     supervisor_user_id: uuid.UUID | None = None
     assignment_mode: Literal["manual", "round_robin", "least_loaded"] | None = None
     email: str | None = None
+    ad_group_dn: str | None = None
+    ad_group_name: str | None = None
     is_active: bool | None = None
 
 
@@ -365,6 +369,14 @@ def update_status(
         raise HTTPException(status_code=404, detail="Estado no encontrado")
     before = _serialize_status(st)
     updates = payload.model_dump(exclude_unset=True)
+    next_is_initial = updates.get("is_initial", st.is_initial)
+    next_is_reopen = updates.get("is_reopen_status", st.is_reopen_status)
+    next_is_terminal = updates.get("is_terminal", st.is_terminal)
+    if next_is_initial and (next_is_reopen or next_is_terminal or st.code == "reabierto"):
+        raise HTTPException(
+            status_code=422,
+            detail="Un estado de reapertura o terminal no puede configurarse como estado inicial de tickets nuevos.",
+        )
     if updates.get("is_initial") is True:
         for other in db.scalars(
             select(TicketStatus).where(TicketStatus.catalog_id == catalog_id)
@@ -848,6 +860,8 @@ def _serialize_groups(db: Session, groups: list[SupportGroup]) -> list[dict[str,
             else None,
             "assignment_mode": g.assignment_mode,
             "email": g.email,
+            "ad_group_dn": g.ad_group_dn,
+            "ad_group_name": g.ad_group_name,
             "is_active": g.is_active,
             "members": members_map.get(g.id, []),
         }
@@ -1027,6 +1041,68 @@ def replace_group_members(
     )
     db.commit()
     return res
+
+
+@router.post("/catalogs/{catalog_id}/groups/{group_id}/sync-ad-members")
+def sync_support_group_from_ad(
+    catalog_id: uuid.UUID,
+    group_id: uuid.UUID,
+    ad_domain_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    """Read-only LDAP sync of members from the AD Security Group linked to this SupportGroup."""
+    from app.db.models import AdDomain
+    from app.services.ldap_service import LdapService
+
+    grp = db.scalar(
+        select(SupportGroup).where(
+            SupportGroup.catalog_id == catalog_id, SupportGroup.id == group_id
+        )
+    )
+    if grp is None:
+        raise HTTPException(status_code=404, detail="Grupo de soporte no encontrado")
+    if not grp.ad_group_dn:
+        raise HTTPException(
+            status_code=422,
+            detail="Vincula primero un Grupo de Seguridad de AD a esta cola antes de sincronizar.",
+        )
+
+    domain = (
+        db.scalar(select(AdDomain).where(AdDomain.id == ad_domain_id))
+        if ad_domain_id is not None
+        else db.scalar(select(AdDomain).where(AdDomain.is_active.is_(True)))
+    )
+    if domain is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No hay ningún dominio Active Directory activo configurado.",
+        )
+
+    svc = LdapService(db)
+    try:
+        result = svc.sync_support_group_members(domain, grp)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Error LDAP al sincronizar cola: {exc}") from exc
+
+    ConfigAuditService(db).record(
+        section="groups_agents",
+        entity_type="support_group_ad_sync",
+        entity_id=grp.id,
+        catalog_id=catalog_id,
+        action="update",
+        actor=current_user,
+        after_value={
+            "ad_group_dn": grp.ad_group_dn,
+            "ad_group_name": grp.ad_group_name,
+            "synced_count": result["synced_count"],
+        },
+        summary=f"Cola '{grp.name}' sincronizada desde grupo AD '{grp.ad_group_name or grp.ad_group_dn}' ({result['synced_count']} agentes)",
+    )
+    db.commit()
+    return result
 
 
 # ---------------------------------------------------------------------------

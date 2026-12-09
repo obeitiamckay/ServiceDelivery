@@ -2,11 +2,15 @@ import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   GitFork,
+  Network,
   Plus,
+  RefreshCw,
+  Search,
   Sparkles,
   Trash2,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import { apiFetch } from "../../lib/api";
 
@@ -25,7 +29,29 @@ interface SupportGroupItem {
   support_level: "L1" | "L2" | "L3";
   assignment_mode: "manual" | "round_robin" | "least_loaded";
   supervisor_user_id?: string | null;
+  ad_group_dn?: string | null;
+  ad_group_name?: string | null;
   members: GroupMember[];
+}
+
+interface SearchUserResult {
+  id: string;
+  upn: string;
+  display_name: string;
+  email: string;
+  department: string | null;
+  roles: string[];
+}
+
+interface AdDomainOption {
+  id: string;
+  domain_name: string;
+}
+
+interface AdSecurityGroupOption {
+  dn: string;
+  cn: string;
+  description: string | null;
 }
 
 interface DetailedUser {
@@ -97,8 +123,28 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
   const [categories, setCategories] = useState<CategoryOption[]>([]);
   const [services, setServices] = useState<ServiceItemOption[]>([]);
   const [rules, setRules] = useState<AssignmentRuleItem[]>([]);
+  const [adDomains, setAdDomains] = useState<AdDomainOption[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Scalable remote member search per group (handles 10,000+ AD accounts)
+  const [activeSearchGroupId, setActiveSearchGroupId] = useState<string | null>(null);
+  const [memberSearchQuery, setMemberSearchQuery] = useState("");
+  const [memberSearchOnlyAgents, setMemberSearchOnlyAgents] = useState(true);
+  const [memberSearchResults, setMemberSearchResults] = useState<SearchUserResult[]>([]);
+  const [memberSearchTotal, setMemberSearchTotal] = useState(0);
+  const [memberSearchLoading, setMemberSearchLoading] = useState(false);
+
+  // AD Security Group linking & read-only sync per support group
+  const [adPickerGroupId, setAdPickerGroupId] = useState<string | null>(null);
+  const [adGroupQuery, setAdGroupQuery] = useState("");
+  const [adGroupResults, setAdGroupResults] = useState<AdSecurityGroupOption[]>([]);
+  const [adSearching, setAdSearching] = useState(false);
+  const [syncingGroupId, setSyncingGroupId] = useState<string | null>(null);
+
+  // Directory / Agents bottom list filter
+  const [dirQuery, setDirQuery] = useState("");
+  const [dirOnlyAgents, setDirOnlyAgents] = useState(true);
 
   // New group
   const [gCode, setGCode] = useState("");
@@ -134,7 +180,7 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
   const loadAll = async () => {
     if (!catalogId) return;
     try {
-      const [gRows, uRows, rRows, cRows, sRows, arRows] = await Promise.all([
+      const [gRows, uRows, rRows, cRows, sRows, arRows, adRows] = await Promise.all([
         apiFetch<SupportGroupItem[]>(`/api/v1/catalogs/${catalogId}/groups`, token),
         apiFetch<DetailedUser[]>(`/api/v1/rbac/users/detailed?catalog_id=${catalogId}`, token),
         apiFetch<RoleOption[]>("/api/v1/rbac/roles", token),
@@ -146,6 +192,7 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
           `/api/v1/catalogs/${catalogId}/assignment-rules`,
           token
         ).catch(() => []),
+        apiFetch<AdDomainOption[]>("/api/v1/ad/domains", token).catch(() => []),
       ]);
       setGroups(gRows);
       setUsers(uRows);
@@ -153,6 +200,7 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
       setCategories(cRows);
       setServices(sRows);
       setRules(arRows);
+      setAdDomains(adRows);
       if (!uRoleId && rRows.length > 0) {
         const tech = rRows.find((r) => r.code === "technician") || rRows[0];
         setURoleId(tech.id);
@@ -165,6 +213,84 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
   useEffect(() => {
     loadAll();
   }, [catalogId, token]);
+
+  useEffect(() => {
+    if (!activeSearchGroupId) return;
+    const timer = window.setTimeout(() => {
+      setMemberSearchLoading(true);
+      const params = new URLSearchParams({
+        q: memberSearchQuery.trim(),
+        catalog_id: catalogId,
+        only_agents: String(memberSearchOnlyAgents),
+        limit: "20",
+      });
+      apiFetch<{ total: number; items: SearchUserResult[] }>(
+        `/api/v1/rbac/users/search?${params.toString()}`,
+        token
+      )
+        .then((res) => {
+          setMemberSearchResults(res.items || []);
+          setMemberSearchTotal(res.total || 0);
+        })
+        .catch(() => {
+          setMemberSearchResults([]);
+          setMemberSearchTotal(0);
+        })
+        .finally(() => setMemberSearchLoading(false));
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [activeSearchGroupId, memberSearchQuery, memberSearchOnlyAgents, catalogId, token]);
+
+  const handleSearchAdGroups = async () => {
+    const domId = adDomains[0]?.id;
+    if (!domId) return;
+    setAdSearching(true);
+    setError(null);
+    try {
+      const rows = await apiFetch<AdSecurityGroupOption[]>(
+        `/api/v1/ad/domains/${domId}/groups?q=${encodeURIComponent(adGroupQuery.trim())}&limit=30`,
+        token
+      );
+      setAdGroupResults(rows);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error buscando grupos de seguridad en AD");
+    } finally {
+      setAdSearching(false);
+    }
+  };
+
+  const handleBindAdGroup = async (groupId: string, adGroup: AdSecurityGroupOption) => {
+    await handleUpdateGroupField(groupId, {
+      ad_group_dn: adGroup.dn,
+      ad_group_name: adGroup.cn,
+    });
+    setAdPickerGroupId(null);
+    setAdGroupResults([]);
+    setAdGroupQuery("");
+  };
+
+  const handleSyncGroupFromAd = async (grp: SupportGroupItem) => {
+    setSyncingGroupId(grp.id);
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await apiFetch<{ synced_count: number; warnings?: string[] }>(
+        `/api/v1/catalogs/${catalogId}/groups/${grp.id}/sync-ad-members`,
+        token,
+        { method: "POST" }
+      );
+      await loadAll();
+      setMsg(
+        `Cola '${grp.name}' sincronizada desde AD (${res.synced_count} agentes).` +
+          (res.warnings?.length ? ` Avisos: ${res.warnings.join("; ")}` : "")
+      );
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error sincronizando cola desde AD");
+    } finally {
+      setSyncingGroupId(null);
+    }
+  };
 
   const applyDefaults = async () => {
     setError(null);
@@ -218,6 +344,8 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
       assignment_mode: "manual" | "round_robin" | "least_loaded";
       support_level: "L1" | "L2" | "L3";
       supervisor_user_id: string | null;
+      ad_group_dn: string | null;
+      ad_group_name: string | null;
     }>
   ) => {
     setError(null);
@@ -527,11 +655,17 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
                     title="Supervisor del grupo"
                   >
                     <option value="">Supervisor: ninguno</option>
-                    {users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        Sup: {u.display_name}
-                      </option>
-                    ))}
+                    {users
+                      .filter((u) =>
+                        u.roles.some((r) =>
+                          ["admin_global", "supervisor", "technician"].includes(r.role_code)
+                        )
+                      )
+                      .map((u) => (
+                        <option key={u.id} value={u.id}>
+                          Sup: {u.display_name}
+                        </option>
+                      ))}
                   </select>
                 </div>
                 <button
@@ -542,26 +676,209 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {users.map((u) => {
-                  const isMember = grp.members.some((m) => m.user_id === u.id);
-                  return (
+
+              {/* AD Security Group link + 1-click Read-Only Sync */}
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-white px-2.5 py-1.5 text-[11px]">
+                <div className="flex items-center gap-1.5 text-slate-600">
+                  <Network className="h-3.5 w-3.5 text-violet-600" />
+                  {grp.ad_group_dn ? (
+                    <span>
+                      Grupo AD:{" "}
+                      <strong className="text-slate-900">
+                        {grp.ad_group_name || grp.ad_group_dn}
+                      </strong>
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">Sin grupo de seguridad AD vinculado</span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {adDomains.length > 0 && (
                     <button
-                      key={u.id}
                       type="button"
-                      onClick={() => handleToggleMember(grp, u.id)}
-                      className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                        isMember
-                          ? "bg-violet-600 text-white"
-                          : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                      onClick={() => {
+                        setAdPickerGroupId(adPickerGroupId === grp.id ? null : grp.id);
+                        setAdGroupResults([]);
+                      }}
+                      className="cursor-pointer rounded-full border border-slate-200 px-2.5 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {grp.ad_group_dn ? "Cambiar grupo AD" : "Vincular grupo AD"}
+                    </button>
+                  )}
+                  {grp.ad_group_dn && (
+                    <button
+                      type="button"
+                      disabled={syncingGroupId === grp.id}
+                      onClick={() => handleSyncGroupFromAd(grp)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-violet-600 px-2.5 py-0.5 text-[10px] font-semibold text-white hover:bg-violet-700 disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${syncingGroupId === grp.id ? "animate-spin" : ""}`}
+                      />
+                      Sincronizar desde Grupo de Seguridad AD
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {adPickerGroupId === grp.id && (
+                <div className="mb-2.5 space-y-2 rounded-lg border border-violet-200 bg-violet-50/40 p-2.5 text-xs">
+                  <div className="flex gap-1.5">
+                    <input
+                      value={adGroupQuery}
+                      onChange={(e) => setAdGroupQuery(e.target.value)}
+                      onKeyDown={(e) => e.key === "Enter" && handleSearchAdGroups()}
+                      placeholder="Buscar grupo de seguridad en AD (solo lectura)..."
+                      className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={adSearching}
+                      onClick={handleSearchAdGroups}
+                      className="cursor-pointer rounded-lg bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white"
+                    >
+                      {adSearching ? "Buscando..." : "Buscar AD"}
+                    </button>
+                  </div>
+                  {adGroupResults.length > 0 && (
+                    <div className="max-h-36 space-y-1 overflow-y-auto rounded-lg border border-slate-200 bg-white p-1.5">
+                      {adGroupResults.map((ag) => (
+                        <button
+                          key={ag.dn}
+                          type="button"
+                          onClick={() => handleBindAdGroup(grp.id, ag)}
+                          className="flex w-full cursor-pointer items-center justify-between rounded px-2 py-1 text-left text-[11px] hover:bg-violet-50"
+                        >
+                          <span className="font-semibold text-slate-800">{ag.cn}</span>
+                          <span className="ml-2 truncate text-[10px] text-slate-400">{ag.dn}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Current Members ONLY (clean removable chips) */}
+              <div className="mb-2 flex flex-wrap items-center gap-1.5">
+                {grp.members.length === 0 ? (
+                  <span className="text-[11px] text-slate-400">
+                    Sin agentes asignados a esta cola todavía.
+                  </span>
+                ) : (
+                  grp.members.map((m) => (
+                    <span
+                      key={m.user_id}
+                      className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2.5 py-1 text-[11px] font-medium text-white"
+                    >
+                      {m.display_name}
+                      <button
+                        type="button"
+                        title="Quitar de la cola"
+                        onClick={() => handleToggleMember(grp, m.user_id)}
+                        className="cursor-pointer rounded-full p-0.5 hover:bg-violet-800"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeSearchGroupId === grp.id) {
+                      setActiveSearchGroupId(null);
+                    } else {
+                      setActiveSearchGroupId(grp.id);
+                      setMemberSearchQuery("");
+                    }
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-violet-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-violet-700 hover:bg-violet-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  {activeSearchGroupId === grp.id ? "Cerrar buscador" : "Agregar miembro"}
+                </button>
+              </div>
+
+              {/* Remote Server-Side Autocomplete Search (10,000+ AD accounts ready) */}
+              {activeSearchGroupId === grp.id && (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5">
+                      <Search className="h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        value={memberSearchQuery}
+                        onChange={(e) => setMemberSearchQuery(e.target.value)}
+                        placeholder="Buscar por nombre, correo o departamento..."
+                        className="w-full text-xs outline-none"
+                        autoFocus
+                      />
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={memberSearchOnlyAgents}
+                        onChange={(e) => setMemberSearchOnlyAgents(e.target.checked)}
+                      />
+                      Solo agentes
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setMemberSearchOnlyAgents(false)}
+                      className={`cursor-pointer rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                        !memberSearchOnlyAgents
+                          ? "bg-violet-100 text-violet-800"
+                          : "border border-slate-200 text-slate-600 hover:bg-slate-50"
                       }`}
                     >
-                      {isMember ? "✓ " : "+ "}
-                      {u.display_name}
+                      Buscar en todo AD
                     </button>
-                  );
-                })}
-              </div>
+                  </div>
+                  <p className="text-[10px] text-slate-400">
+                    {memberSearchLoading
+                      ? "Buscando en servidor..."
+                      : `Mostrando ${memberSearchResults.length} de ${memberSearchTotal} coincidencias`}
+                  </p>
+                  <div className="max-h-44 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-100">
+                    {memberSearchResults.length === 0 ? (
+                      <p className="p-2.5 text-center text-[11px] text-slate-400">
+                        Sin resultados. Prueba otro nombre o cambia a &ldquo;Buscar en todo AD&rdquo;.
+                      </p>
+                    ) : (
+                      memberSearchResults.map((u) => {
+                        const already = grp.members.some((m) => m.user_id === u.id);
+                        return (
+                          <div
+                            key={u.id}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs hover:bg-slate-50"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-slate-800">
+                                {u.display_name}
+                              </p>
+                              <p className="truncate text-[10px] text-slate-500">
+                                {u.email}
+                                {u.department ? ` · ${u.department}` : ""}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={already}
+                              onClick={() => handleToggleMember(grp, u.id)}
+                              className={`shrink-0 cursor-pointer rounded-full px-3 py-1 text-[10px] font-semibold ${
+                                already
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : "bg-slate-900 text-white hover:bg-violet-700"
+                              }`}
+                            >
+                              {already ? "Ya es miembro" : "+ Agregar"}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -906,48 +1223,101 @@ export function GroupsAgentsEditor({ catalogId, token, onChanged }: GroupsAgents
           </button>
         </div>
 
-        <div className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-100">
-          {users.map((u) => (
-            <div
-              key={u.id}
-              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-            >
-              <div>
-                <p className="font-semibold text-slate-900">{u.display_name}</p>
-                <p className="text-[11px] text-slate-500">{u.upn}</p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleToggleVip(u)}
-                  className={`cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
-                    u.is_vip
-                      ? "bg-rose-100 text-rose-800 ring-1 ring-rose-300"
-                      : "bg-slate-50 text-slate-400 hover:bg-slate-100"
-                  }`}
-                  title="Marcar/desmarcar usuario VIP (para políticas SLA VIP)"
-                >
-                  {u.is_vip ? "★ VIP" : "+ VIP"}
-                </button>
-                {u.roles.map((r) => (
-                  <span
-                    key={r.assignment_id}
-                    className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-800"
-                  >
-                    {r.role_name}
-                  </span>
-                ))}
-                {u.groups.map((g) => (
-                  <span
-                    key={g.group_id}
-                    className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-700"
-                  >
-                    {g.group_name}
-                  </span>
-                ))}
-              </div>
+        <div className="mt-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-1 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5">
+              <Search className="h-3.5 w-3.5 text-slate-400" />
+              <input
+                value={dirQuery}
+                onChange={(e) => setDirQuery(e.target.value)}
+                placeholder="Filtrar agentes / usuarios por nombre, correo o departamento..."
+                className="w-full text-xs outline-none"
+              />
             </div>
-          ))}
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={dirOnlyAgents}
+                onChange={(e) => setDirOnlyAgents(e.target.checked)}
+              />
+              Solo agentes y supervisores
+            </label>
+          </div>
+          {(() => {
+            const q = dirQuery.trim().toLowerCase();
+            const filtered = users.filter((u) => {
+              if (
+                dirOnlyAgents &&
+                !u.roles.some((r) =>
+                  ["admin_global", "supervisor", "technician"].includes(r.role_code)
+                )
+              ) {
+                return false;
+              }
+              if (!q) return true;
+              return (
+                u.display_name.toLowerCase().includes(q) ||
+                u.upn.toLowerCase().includes(q) ||
+                (u.email || "").toLowerCase().includes(q) ||
+                (u.department || "").toLowerCase().includes(q)
+              );
+            });
+            const visible = filtered.slice(0, 30);
+            return (
+              <>
+                <p className="text-[11px] text-slate-400">
+                  Mostrando {visible.length} de {filtered.length} cuentas (total directorio:{" "}
+                  {users.length})
+                </p>
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-100">
+                  {visible.map((u) => (
+                    <div
+                      key={u.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <p className="font-semibold text-slate-900">{u.display_name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {u.upn}
+                          {u.department ? ` · ${u.department}` : ""}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleVip(u)}
+                          className={`cursor-pointer rounded-full px-2 py-0.5 text-[10px] font-bold transition ${
+                            u.is_vip
+                              ? "bg-rose-100 text-rose-800 ring-1 ring-rose-300"
+                              : "bg-slate-50 text-slate-400 hover:bg-slate-100"
+                          }`}
+                          title="Marcar/desmarcar usuario VIP (para políticas SLA VIP)"
+                        >
+                          {u.is_vip ? "★ VIP" : "+ VIP"}
+                        </button>
+                        {u.roles.map((r) => (
+                          <span
+                            key={r.assignment_id}
+                            className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-800"
+                          >
+                            {r.role_name}
+                          </span>
+                        ))}
+                        {u.groups.map((g) => (
+                          <span
+                            key={g.group_id}
+                            className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-700"
+                          >
+                            {g.group_name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
     </div>

@@ -86,6 +86,8 @@ def system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
         "currency": sys_settings.currency,
         "base_url": sys_settings.base_url,
         "default_notification_email": sys_settings.default_notification_email,
+        "show_sla_to_end_user": bool(getattr(sys_settings, "show_sla_to_end_user", False)),
+        "attachment_policy": getattr(sys_settings, "attachment_policy", None) or {},
         "numbering_config": sys_settings.numbering_config,
         "sla_thresholds": sys_settings.sla_thresholds,
         "sample_data_loaded": sys_settings.sample_data_loaded,

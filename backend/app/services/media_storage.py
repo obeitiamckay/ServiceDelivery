@@ -35,6 +35,7 @@ class MediaStorageService:
         filename: str,
         mime_type: str,
         catalog_id: uuid.UUID | None = None,
+        max_bytes_override: int | None = None,
     ) -> MediaObject:
         lo_oid = int(self.db.execute(text("SELECT lo_create(0)")).scalar_one())
         fd = int(
@@ -47,7 +48,7 @@ class MediaStorageService:
         hasher = hashlib.sha256()
         total_bytes = 0
         chunk_size = self.settings.media_chunk_size
-        max_bytes = self.settings.max_media_upload_bytes
+        max_bytes = max_bytes_override if max_bytes_override is not None else self.settings.max_media_upload_bytes
         write_stmt = text("SELECT lowrite(:fd, :data)").bindparams(
             bindparam("data", type_=LargeBinary)
         )

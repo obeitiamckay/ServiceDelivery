@@ -67,6 +67,7 @@ interface TicketProductivityPanelProps {
   token: string;
   allTickets: Array<{ id: string; ticket_number: string; title: string }>;
   users: Array<{ id: string; display_name: string }>;
+  initialSubTab?: "tasks" | "worklog" | "links" | "csat";
   onTicketMutated: () => void;
 }
 
@@ -75,9 +76,16 @@ export function TicketProductivityPanel({
   token,
   allTickets,
   users,
+  initialSubTab,
   onTicketMutated,
 }: TicketProductivityPanelProps) {
-  const [subTab, setSubTab] = useState<"tasks" | "worklog" | "links" | "csat">("tasks");
+  const [subTab, setSubTab] = useState<"tasks" | "worklog" | "links" | "csat">(
+    initialSubTab ?? "tasks"
+  );
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [worklogs, setWorklogs] = useState<WorklogBundle | null>(null);
   const [rels, setRels] = useState<RelationsBundle | null>(null);

@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user, require_permission
@@ -17,8 +17,10 @@ from app.db.models import (
     MediaObject,
     Role,
     SupportGroup,
+    SupportGroupMember,
     SystemSetting,
     Ticket,
+    TicketApproval,
     TicketAttachment,
     TicketComment,
     TicketEscalationLog,
@@ -535,6 +537,27 @@ def assign_ticket(
         raise HTTPException(
             status_code=422, detail="Debes indicar un agente o un grupo de soporte"
         )
+    if payload.assignee_id is not None:
+        is_authorized_agent = db.scalar(
+            select(UserCatalogRole.id)
+            .join(Role, Role.id == UserCatalogRole.role_id)
+            .where(
+                UserCatalogRole.user_id == payload.assignee_id,
+                or_(
+                    Role.is_technician_role.is_(True),
+                    Role.code.in_(("admin_global", "supervisor", "technician")),
+                ),
+                or_(
+                    UserCatalogRole.catalog_id == ticket.catalog_id,
+                    UserCatalogRole.catalog_id.is_(None),
+                ),
+            )
+        )
+        if is_authorized_agent is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Solo puedes asignar tickets a usuarios con rol de agente, supervisor o administrador (grupo de seguridad autorizado).",
+            )
     svc = TicketService(db)
     updated = svc.assign_ticket(
         ticket,
@@ -850,6 +873,205 @@ def add_comment(
     }
 
 
+DEFAULT_ALLOWED_EXTENSIONS = {
+    "png", "jpg", "jpeg", "webp", "gif", "pdf", "txt", "csv", "docx", "xlsx", "mp4", "webm"
+}
+DEFAULT_BLOCKED_EXTENSIONS = {
+    "exe", "msi", "bat", "cmd", "ps1", "sh", "js", "vbs", "html", "htm", "svg", "php", "jar", "scr"
+}
+BLOCKED_MIME_TYPES = {
+    "text/html",
+    "application/javascript",
+    "text/javascript",
+    "image/svg+xml",
+    "application/x-msdownload",
+    "application/x-dosexec",
+    "application/x-sh",
+    "application/x-httpd-php",
+}
+
+
+def _validate_attachment_policy(db: Session, filename: str, mime_type: str) -> int:
+    """Validates filename extension & MIME type against system_settings.attachment_policy.
+    Returns max allowed file size in bytes.
+    """
+    sys_cfg = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
+    policy = (sys_cfg.attachment_policy or {}) if sys_cfg else {}
+    max_mb = max(1, int(policy.get("max_file_mb", 10)))
+    allowed = {str(x).lower().lstrip(".") for x in policy.get("allowed_extensions", DEFAULT_ALLOWED_EXTENSIONS)}
+    blocked = {str(x).lower().lstrip(".") for x in policy.get("blocked_extensions", DEFAULT_BLOCKED_EXTENSIONS)}
+
+    ext = filename.rsplit(".", 1)[-1].lower().strip() if "." in filename else ""
+    if not ext or ext in blocked:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Tipo de archivo no permitido por seguridad (.{ext or 'sin extensión'}).",
+        )
+    if allowed and ext not in allowed:
+        allowed_list = ", ".join(sorted(allowed))
+        raise HTTPException(
+            status_code=422,
+            detail=f"Extensión '.{ext}' no permitida. Extensiones admitidas: {allowed_list}.",
+        )
+    norm_mime = (mime_type or "").split(";")[0].strip().lower()
+    if norm_mime in BLOCKED_MIME_TYPES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Tipo MIME '{norm_mime}' bloqueado por política de seguridad.",
+        )
+    return max_mb * 1024 * 1024
+
+
+@router.get("/catalogs/{catalog_id}/inbox/summary")
+def get_operational_inbox_summary(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Operational Inbox for agents, supervisors, and admins."""
+    terminal = _terminal_status_codes(db, catalog_id)
+    open_tickets = list(
+        db.scalars(
+            select(Ticket)
+            .where(
+                Ticket.catalog_id == catalog_id,
+                Ticket.excluded_from_stats.is_(False),
+                Ticket.status_code.notin_(terminal),
+            )
+            .order_by(Ticket.created_at.desc())
+        )
+    )
+
+    my_group_ids = set(
+        db.scalars(
+            select(SupportGroupMember.group_id)
+            .join(SupportGroup, SupportGroup.id == SupportGroupMember.group_id)
+            .where(
+                SupportGroup.catalog_id == catalog_id,
+                SupportGroupMember.user_id == current_user.id,
+            )
+        )
+    )
+    my_groups = (
+        list(
+            db.scalars(
+                select(SupportGroup)
+                .where(SupportGroup.id.in_(my_group_ids))
+                .order_by(SupportGroup.name.asc())
+            )
+        )
+        if my_group_ids
+        else []
+    )
+    all_groups_by_id = {
+        g.id: g.name
+        for g in db.scalars(select(SupportGroup).where(SupportGroup.catalog_id == catalog_id))
+    }
+
+    my_open_count = 0
+    my_queues_unassigned_count = 0
+    total_unassigned_count = 0
+    sla_warning_or_breached_count = 0
+    sla_breached_count = 0
+    waiting_user_count = 0
+    priority_rows: list[tuple[int, int, Ticket, dict[str, Any]]] = []
+    prio_rank = {"critica": 0, "alta": 1, "media": 2, "baja": 3}
+    flag_rank = {"red": 0, "orange": 1, "yellow": 2, "green": 3}
+
+    for t in open_tickets:
+        flag_info = compute_sla_flag(t)
+        if t.assignee_id == current_user.id:
+            my_open_count += 1
+        if t.assignee_id is None:
+            total_unassigned_count += 1
+            if not my_group_ids or t.support_group_id in my_group_ids or t.support_group_id is None:
+                my_queues_unassigned_count += 1
+        if flag_info["flag"] in ("orange", "red") or t.sla_resolution_breached or t.sla_response_breached:
+            sla_warning_or_breached_count += 1
+        if flag_info["flag"] == "red" or t.sla_resolution_breached:
+            sla_breached_count += 1
+        if t.status_code in ("espera_usuario", "espera_proveedor"):
+            waiting_user_count += 1
+        priority_rows.append(
+            (
+                flag_rank.get(flag_info["flag"], 3),
+                prio_rank.get(t.priority_code, 2),
+                t,
+                flag_info,
+            )
+        )
+
+    priority_rows.sort(key=lambda r: (r[0], r[1], r[2].created_at))
+    top_priority = priority_rows[:12]
+
+    user_ids = {t.assignee_id for _, _, t, _ in top_priority if t.assignee_id} | {
+        t.requester_id for _, _, t, _ in top_priority if t.requester_id
+    }
+    users_by_id = (
+        {u.id: u.display_name for u in db.scalars(select(User).where(User.id.in_(user_ids)))}
+        if user_ids
+        else {}
+    )
+
+    pending_approvals = list(
+        db.execute(
+            select(TicketApproval, Ticket)
+            .join(Ticket, Ticket.id == TicketApproval.ticket_id)
+            .where(
+                Ticket.catalog_id == catalog_id,
+                TicketApproval.status == "pending",
+            )
+            .order_by(TicketApproval.created_at.desc())
+            .limit(10)
+        ).all()
+    )
+
+    return {
+        "counts": {
+            "total_open": len(open_tickets),
+            "my_open": my_open_count,
+            "my_queues_unassigned": my_queues_unassigned_count,
+            "total_unassigned": total_unassigned_count,
+            "sla_warning_or_breached": sla_warning_or_breached_count,
+            "sla_breached": sla_breached_count,
+            "waiting_user_or_vendor": waiting_user_count,
+            "pending_approvals": len(pending_approvals),
+        },
+        "my_groups": [
+            {"id": str(g.id), "name": g.name, "support_level": g.support_level} for g in my_groups
+        ],
+        "priority_tickets": [
+            {
+                "id": str(t.id),
+                "ticket_number": t.ticket_number,
+                "ticket_type": t.ticket_type,
+                "title": t.title,
+                "status_code": t.status_code,
+                "priority_code": t.priority_code,
+                "assignee_name": users_by_id.get(t.assignee_id) if t.assignee_id else None,
+                "requester_name": users_by_id.get(t.requester_id),
+                "support_group_name": all_groups_by_id.get(t.support_group_id)
+                if t.support_group_id
+                else None,
+                "sla_flag": flag_info,
+                "created_at": t.created_at.isoformat(),
+            }
+            for _, _, t, flag_info in top_priority
+        ],
+        "pending_approvals": [
+            {
+                "approval_id": str(appr.id),
+                "ticket_id": str(tk.id),
+                "ticket_number": tk.ticket_number,
+                "title": tk.title,
+                "approver_email": appr.approver_email,
+                "created_at": appr.created_at.isoformat(),
+            }
+            for appr, tk in pending_approvals
+        ],
+    }
+
+
 @router.post("/tickets/{ticket_id}/attachments", status_code=status.HTTP_201_CREATED)
 def upload_ticket_attachment(
     ticket_id: uuid.UUID,
@@ -860,13 +1082,18 @@ def upload_ticket_attachment(
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    safe_filename = file.filename or "evidencia.bin"
+    safe_mime = file.content_type or "application/octet-stream"
+    max_bytes = _validate_attachment_policy(db, safe_filename, safe_mime)
+
     storage = MediaStorageService(db)
     try:
         media = storage.store_stream(
             file.file,
-            filename=file.filename or "evidencia.bin",
-            mime_type=file.content_type or "application/octet-stream",
+            filename=safe_filename,
+            mime_type=safe_mime,
             catalog_id=ticket.catalog_id,
+            max_bytes_override=max_bytes,
         )
         att = TicketAttachment(
             ticket_id=ticket.id,

@@ -16,6 +16,13 @@ export interface SystemSettingsData {
   sla_thresholds: { yellow_pct: number; orange_pct: number; red_pct: number };
   language_mode: "es_only" | "bilingual";
   default_language: "es" | "en";
+  show_sla_to_end_user?: boolean;
+  attachment_policy?: {
+    max_file_mb?: number;
+    max_files_per_request?: number;
+    allowed_extensions?: string[];
+    blocked_extensions?: string[];
+  };
 }
 
 interface OrganizationConfigEditorProps {
@@ -70,9 +77,15 @@ export function OrganizationConfigEditor({
   const [timeFormat, setTimeFormat] = useState<"24h" | "12h">("24h");
   const [currency, setCurrency] = useState("USD");
   const [baseUrl, setBaseUrl] = useState(
-    typeof window !== "undefined" ? window.location.origin : "http://localhost:5173"
+    typeof window !== "undefined" ? window.location.origin : "https://service.mayszl.com"
   );
   const [fallbackEmail, setFallbackEmail] = useState("");
+  const [showSlaToEndUser, setShowSlaToEndUser] = useState(false);
+  const [maxFileMb, setMaxFileMb] = useState(10);
+  const [maxFilesPerReq, setMaxFilesPerReq] = useState(5);
+  const [allowedExtText, setAllowedExtText] = useState(
+    "png, jpg, jpeg, webp, gif, pdf, txt, csv, docx, xlsx, mp4, webm"
+  );
   const [numbering, setNumbering] = useState(DEFAULT_NUMBERING);
   const [yellowPct, setYellowPct] = useState(50);
   const [orangePct, setOrangePct] = useState(75);
@@ -106,6 +119,14 @@ export function OrganizationConfigEditor({
         setCurrency(s.currency || "USD");
         if (s.base_url) setBaseUrl(s.base_url);
         setFallbackEmail(s.default_notification_email || "");
+        setShowSlaToEndUser(Boolean(s.show_sla_to_end_user));
+        if (s.attachment_policy) {
+          setMaxFileMb(s.attachment_policy.max_file_mb ?? 10);
+          setMaxFilesPerReq(s.attachment_policy.max_files_per_request ?? 5);
+          if (s.attachment_policy.allowed_extensions?.length) {
+            setAllowedExtText(s.attachment_policy.allowed_extensions.join(", "));
+          }
+        }
         if (s.numbering_config) {
           setNumbering({ ...DEFAULT_NUMBERING, ...s.numbering_config });
         }
@@ -163,6 +184,31 @@ export function OrganizationConfigEditor({
           currency,
           base_url: baseUrl.trim() || window.location.origin,
           default_notification_email: fallbackEmail.trim() || null,
+          show_sla_to_end_user: showSlaToEndUser,
+          attachment_policy: {
+            max_file_mb: Math.max(1, maxFileMb),
+            max_files_per_request: Math.max(1, maxFilesPerReq),
+            allowed_extensions: allowedExtText
+              .split(/[\s,;]+/)
+              .map((x) => x.trim().toLowerCase().replace(/^\./, ""))
+              .filter(Boolean),
+            blocked_extensions: [
+              "exe",
+              "msi",
+              "bat",
+              "cmd",
+              "ps1",
+              "sh",
+              "js",
+              "vbs",
+              "html",
+              "htm",
+              "svg",
+              "php",
+              "jar",
+              "scr",
+            ],
+          },
           numbering_config: numbering,
           sla_thresholds: {
             yellow_pct: yellowPct,
@@ -511,6 +557,70 @@ export function OrganizationConfigEditor({
                 className="w-24 rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
               />
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Portal SLA Visibility & Attachment Security Policy */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="rounded-2xl border border-slate-200 p-4 space-y-2">
+          <h4 className="text-xs font-semibold text-slate-800">
+            Visibilidad en Portal de Autoservicio
+          </h4>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={showSlaToEndUser}
+              onChange={(e) => setShowSlaToEndUser(e.target.checked)}
+            />
+            Mostrar SLA estimado al usuario final en tarjetas del Catálogo de Servicios
+          </label>
+          <p className="text-[11px] text-slate-400">
+            Desactivado por defecto para que el usuario final vea un catálogo simple sin detalles internos de SLA.
+          </p>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 p-4 space-y-2.5">
+          <h4 className="text-xs font-semibold text-slate-800">
+            Política de Seguridad de Adjuntos
+          </h4>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-600">Tamaño máx. (MB)</label>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={maxFileMb}
+                onChange={(e) => setMaxFileMb(Math.max(1, Number(e.target.value) || 10))}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-600">Máx. archivos/envío</label>
+              <input
+                type="number"
+                min={1}
+                max={20}
+                value={maxFilesPerReq}
+                onChange={(e) => setMaxFilesPerReq(Math.max(1, Number(e.target.value) || 5))}
+                className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-slate-600">
+              Extensiones permitidas (separadas por coma)
+            </label>
+            <input
+              type="text"
+              value={allowedExtText}
+              onChange={(e) => setAllowedExtText(e.target.value)}
+              className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs"
+            />
+            <p className="mt-1 text-[10px] text-slate-400">
+              Ejecutables y scripts (.exe, .bat, .ps1, .sh, .js, .html, .svg, .php) siempre bloqueados.
+            </p>
           </div>
         </div>
       </div>

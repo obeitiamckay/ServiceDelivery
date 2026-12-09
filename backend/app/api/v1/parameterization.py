@@ -39,6 +39,8 @@ class SystemSettingsUpdate(BaseModel):
     currency: str | None = None
     base_url: str | None = None
     default_notification_email: str | None = None
+    show_sla_to_end_user: bool | None = None
+    attachment_policy: dict[str, Any] | None = None
     numbering_config: dict[str, Any] | None = None
     sla_thresholds: dict[str, Any] | None = None
     branding: dict[str, Any] | None = None
@@ -143,6 +145,8 @@ def get_system_settings(db: Session = Depends(get_db)) -> dict[str, Any]:
         "currency": sys_settings.currency,
         "base_url": sys_settings.base_url,
         "default_notification_email": sys_settings.default_notification_email,
+        "show_sla_to_end_user": bool(getattr(sys_settings, "show_sla_to_end_user", False)),
+        "attachment_policy": getattr(sys_settings, "attachment_policy", None) or {},
         "numbering_config": sys_settings.numbering_config,
         "sla_thresholds": sys_settings.sla_thresholds,
         "language_mode": sys_settings.language_mode,
@@ -171,6 +175,8 @@ def update_system_settings(
         "currency": sys_settings.currency,
         "base_url": sys_settings.base_url,
         "default_notification_email": sys_settings.default_notification_email,
+        "show_sla_to_end_user": bool(getattr(sys_settings, "show_sla_to_end_user", False)),
+        "attachment_policy": getattr(sys_settings, "attachment_policy", None) or {},
         "numbering_config": sys_settings.numbering_config,
         "sla_thresholds": sys_settings.sla_thresholds,
     }
@@ -194,6 +200,10 @@ def update_system_settings(
         sys_settings.base_url = payload.base_url
     if "default_notification_email" in fields_set:
         sys_settings.default_notification_email = payload.default_notification_email
+    if payload.show_sla_to_end_user is not None:
+        sys_settings.show_sla_to_end_user = payload.show_sla_to_end_user
+    if payload.attachment_policy is not None:
+        sys_settings.attachment_policy = payload.attachment_policy
     if payload.numbering_config is not None:
         sys_settings.numbering_config = payload.numbering_config
     if payload.sla_thresholds is not None:
@@ -211,6 +221,8 @@ def update_system_settings(
         "currency": sys_settings.currency,
         "base_url": sys_settings.base_url,
         "default_notification_email": sys_settings.default_notification_email,
+        "show_sla_to_end_user": bool(getattr(sys_settings, "show_sla_to_end_user", False)),
+        "attachment_policy": getattr(sys_settings, "attachment_policy", None) or {},
         "numbering_config": sys_settings.numbering_config,
         "sla_thresholds": sys_settings.sla_thresholds,
         "language_mode": sys_settings.language_mode,
@@ -382,6 +394,13 @@ def create_status(
         svc.get_catalog(catalog_id)
     except ParameterizationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if payload.is_initial and (
+        payload.is_reopen_status or payload.is_terminal or payload.code == "reabierto"
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Un estado de reapertura o terminal no puede ser estado inicial.",
+        )
     st = TicketStatus(catalog_id=catalog_id, **payload.model_dump())
     db.add(st)
     db.flush()

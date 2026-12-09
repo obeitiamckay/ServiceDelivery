@@ -177,7 +177,7 @@ class SlaEngine:
         sla_thresholds = (sys_settings.sla_thresholds or {}) if sys_settings else {}
         default_orange_pct = float(sla_thresholds.get("orange_pct", 75.0))
         red_pct = float(sla_thresholds.get("red_pct", 100.0))
-        base_url = (sys_settings.base_url if sys_settings else "http://localhost:5173").rstrip("/")
+        base_url = (sys_settings.base_url if sys_settings else "https://service.mayszl.com").rstrip("/")
         org_name = sys_settings.organization_name if sys_settings else "Mi Empresa"
 
         rules_by_catalog: dict[uuid.UUID, list[EscalationRule]] = {}

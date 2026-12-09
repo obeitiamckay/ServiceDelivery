@@ -1,19 +1,27 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
   CheckCircle2,
   Clock,
+  Columns2,
   Database,
   Flag,
   Globe,
   History,
+  ListChecks,
   Lock,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   PauseCircle,
   Plus,
   RotateCcw,
+  Search,
+  SlidersHorizontal,
   Sparkles,
+  Table2,
   Upload,
   Users,
 } from "lucide-react";
@@ -218,15 +226,48 @@ const FIELD_LABELS: Record<string, string> = {
   assignee_id: "Agente asignado",
 };
 
-export function TicketBoard({ catalogId, token = "" }: { catalogId: string; token?: string }) {
+interface SearchableAgent {
+  id: string;
+  upn: string;
+  display_name: string;
+  department?: string | null;
+  in_selected_group?: boolean;
+}
+
+type DetailTab = "conversation" | "details" | "tasks" | "cmdb" | "history";
+
+export function TicketBoard({
+  catalogId,
+  token = "",
+  initialTicketId = null,
+  onTicketFocused,
+}: {
+  catalogId: string;
+  token?: string;
+  initialTicketId?: string | null;
+  onTicketFocused?: () => void;
+}) {
   const [tickets, setTickets] = useState<TicketItem[]>([]);
   const [selected, setSelected] = useState<TicketItem | null>(null);
   const [showCreate, setShowCreate] = useState(false);
 
+  // Bloque 1 UX controls: split vs table view, collapsible ~32% left list, quick filters & 5 tabs
+  const [viewMode, setViewMode] = useState<"split" | "table">("split");
+  const [listCollapsed, setListCollapsed] = useState(false);
+  const [listSearch, setListSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [priorityFilter, setPriorityFilter] = useState("");
+  const [detailTab, setDetailTab] = useState<DetailTab>("conversation");
+
+  // Searchable agent picker (only authorized agents/supervisors, queue members first)
+  const [agentQuery, setAgentQuery] = useState("");
+  const [agentResults, setAgentResults] = useState<SearchableAgent[]>([]);
+  const [agentPickerOpen, setAgentPickerOpen] = useState(false);
+
   const [categories, setCategories] = useState<
     Array<{ id: string; name: string; parent_id: string | null }>
   >([]);
-  const [users, setUsers] = useState<Array<{ id: string; upn: string; display_name: string }>>([]);
+  const [users, setUsers] = useState<SearchableAgent[]>([]);
   const [statuses, setStatuses] = useState<Array<{ code: string; name: string; color?: string }>>([]);
   const [comments, setComments] = useState<
     Array<{
@@ -342,6 +383,14 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
     apiFetch<TicketItem[]>(url, token)
       .then((rows) => {
         setTickets(rows);
+        if (initialTicketId) {
+          const target = rows.find((r) => r.id === initialTicketId);
+          if (target) {
+            setSelected(target);
+            onTicketFocused?.();
+            return;
+          }
+        }
         if (selected) {
           const updated = rows.find((r) => r.id === selected.id);
           if (updated) {
@@ -374,8 +423,15 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
     )
       .then(setStatuses)
       .catch(() => null);
-    apiFetch<Array<{ id: string; upn: string; display_name: string }>>("/api/v1/rbac/users", token)
-      .then(setUsers)
+    apiFetch<{ items: SearchableAgent[] }>(
+      `/api/v1/rbac/users/search?only_agents=true&catalog_id=${catalogId}&limit=50`,
+      token
+    )
+      .then((res) => {
+        const list = res.items || [];
+        setUsers(list);
+        setAgentResults(list);
+      })
       .catch(() => null);
     apiFetch<Array<{ id: string; name: string; support_level: string; assignment_mode?: string }>>(
       `/api/v1/catalogs/${catalogId}/groups`,
@@ -409,6 +465,49 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       .then(setTicketTemplates)
       .catch(() => null);
   }, [catalogId, token]);
+
+  useEffect(() => {
+    if (!catalogId) return;
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams({
+        only_agents: "true",
+        catalog_id: catalogId,
+        limit: "30",
+      });
+      if (agentQuery.trim()) params.set("q", agentQuery.trim());
+      if (assignGroupId) params.set("support_group_id", assignGroupId);
+      apiFetch<{ items: SearchableAgent[] }>(`/api/v1/rbac/users/search?${params.toString()}`, token)
+        .then((res) => setAgentResults(res.items || []))
+        .catch(() => null);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [agentQuery, assignGroupId, catalogId, token]);
+
+  useEffect(() => {
+    if (initialTicketId && tickets.length > 0) {
+      const found = tickets.find((t) => t.id === initialTicketId);
+      if (found) {
+        setSelected(found);
+        setViewMode("split");
+        onTicketFocused?.();
+      }
+    }
+  }, [initialTicketId, tickets]);
+
+  const filteredTickets = useMemo(() => {
+    const q = listSearch.trim().toLowerCase();
+    return tickets.filter((t) => {
+      if (statusFilter && t.status_code !== statusFilter) return false;
+      if (priorityFilter && t.priority_code !== priorityFilter) return false;
+      if (!q) return true;
+      return (
+        t.ticket_number.toLowerCase().includes(q) ||
+        t.title.toLowerCase().includes(q) ||
+        (t.assignee_name || "").toLowerCase().includes(q) ||
+        (t.support_group_name || "").toLowerCase().includes(q)
+      );
+    });
+  }, [tickets, listSearch, statusFilter, priorityFilter]);
 
   useEffect(() => {
     if (selected) {
@@ -705,7 +804,47 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-semibold text-slate-900">Cola de Tickets y Ciclo de Vida</h2>
+        <div className="flex items-center gap-2.5">
+          <h2 className="text-lg font-semibold text-slate-900">Cola de Tickets y Ciclo de Vida</h2>
+          <div className="inline-flex rounded-full border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setViewMode("split")}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 transition ${
+                viewMode === "split" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"
+              }`}
+            >
+              <Columns2 className="h-3.5 w-3.5" /> Dividida
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("table")}
+              className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 transition ${
+                viewMode === "table" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"
+              }`}
+            >
+              <Table2 className="h-3.5 w-3.5" /> Tabla completa
+            </button>
+          </div>
+          {viewMode === "split" && (
+            <button
+              type="button"
+              onClick={() => setListCollapsed((v) => !v)}
+              title={listCollapsed ? "Mostrar lista de tickets" : "Ocultar lista de tickets"}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+            >
+              {listCollapsed ? (
+                <>
+                  <PanelLeftOpen className="h-3.5 w-3.5" /> Mostrar lista ({filteredTickets.length})
+                </>
+              ) : (
+                <>
+                  <PanelLeftClose className="h-3.5 w-3.5" /> Colapsar lista
+                </>
+              )}
+            </button>
+          )}
+        </div>
         <div className="flex items-center gap-3">
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-slate-600">
             <input
@@ -718,7 +857,7 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
           <button
             type="button"
             onClick={() => setShowCreate(!showCreate)}
-            className="gradient-primary inline-flex cursor-pointer items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold text-white"
+            className="gradient-primary inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs font-semibold text-white"
           >
             <Plus className="h-4 w-4" />
             Nuevo Ticket
@@ -957,196 +1096,383 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
         </div>
       )}
 
-      <div className="grid gap-5 lg:grid-cols-5">
-        <div className="space-y-2 lg:col-span-3">
-          {tickets.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setSelected(t)}
-              className={`flex w-full cursor-pointer items-center justify-between rounded-2xl border p-4 text-left transition ${
-                selected?.id === t.id
-                  ? "border-violet-500 bg-violet-50/20"
-                  : "border-slate-200 bg-white hover:border-slate-300"
-              }`}
-            >
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs font-semibold text-violet-700">
-                    {t.ticket_number}
-                  </span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                      PRIORITY_STYLES[t.priority_code] ?? "bg-slate-100 text-slate-700"
-                    }`}
-                  >
-                    {t.priority_code}
-                  </span>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                    {statusNameMap.get(t.status_code) ?? t.status_code}
-                  </span>
-                  {(t.reopen_count ?? 0) > 0 && (
-                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
-                      Reabierto ×{t.reopen_count}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-sm font-medium text-slate-900">{t.title}</p>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                  {t.support_group_name && (
-                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700">
-                      {t.support_level ?? "L1"} · {t.support_group_name}
-                    </span>
-                  )}
-                  <span>
-                    Agente: <strong className="text-slate-700">{t.assignee_name ?? "Sin asignar"}</strong>
-                  </span>
-                  {t.assignment_method && t.assignment_method !== "manual" && (
-                    <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-700">
-                      {ASSIGNMENT_METHOD_LABELS[t.assignment_method] ?? t.assignment_method}
-                    </span>
-                  )}
-                </div>
-              </div>
-              {t.sla_flag.is_paused ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
-                  <PauseCircle className="h-3.5 w-3.5" />
-                  SLA en pausa ({t.sla_flag.percent}%)
-                </span>
-              ) : (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
-                    FLAG_STYLES[t.sla_flag.flag]
-                  }`}
-                >
-                  <Flag className="h-3 w-3" />
-                  {t.sla_flag.label} ({t.sla_flag.percent}%)
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-
-        {selected && (
-          <div className="space-y-4 rounded-3xl border border-slate-200 bg-white p-5 lg:col-span-2">
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-mono text-xs font-semibold text-violet-700">
-                  {selected.ticket_number}
-                </p>
-                <div className="flex items-center gap-1.5">
-                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-800">
-                    {statusNameMap.get(selected.status_code) ?? selected.status_code}
-                  </span>
-                  {(selected.reopen_count ?? 0) > 0 && (
-                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
-                      Reabierto ×{selected.reopen_count}
-                    </span>
-                  )}
-                </div>
-              </div>
-              <h3 className="mt-1 text-base font-semibold text-slate-900">{selected.title}</h3>
-              <p className="mt-1.5 text-xs text-slate-600">{selected.description}</p>
+      {/* FULL TABLE VIEW */}
+      {viewMode === "table" ? (
+        <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-1 items-center gap-2 rounded-xl border border-slate-200 px-3 py-1.5">
+              <Search className="h-3.5 w-3.5 text-slate-400" />
+              <input
+                value={listSearch}
+                onChange={(e) => setListSearch(e.target.value)}
+                placeholder="Buscar por número, título, cola o agente..."
+                className="w-full text-xs outline-none"
+              />
             </div>
-
-            {/* Real SLA Pause alert */}
-            {selected.sla_flag.is_paused && (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <PauseCircle className="h-4 w-4 text-amber-600" />
-                  <span>Reloj de SLA en Pausa Real</span>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+            >
+              <option value="">Todos los estados</option>
+              {statuses.map((st) => (
+                <option key={st.code} value={st.code}>
+                  {st.name}
+                </option>
+              ))}
+            </select>
+            <select
+              value={priorityFilter}
+              onChange={(e) => setPriorityFilter(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+            >
+              <option value="">Todas las prioridades</option>
+              <option value="critica">Crítica</option>
+              <option value="alta">Alta</option>
+              <option value="media">Media</option>
+              <option value="baja">Baja</option>
+            </select>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[780px] text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                  <th className="px-3 py-2">Ticket</th>
+                  <th className="px-3 py-2">Asunto</th>
+                  <th className="px-3 py-2">Estado</th>
+                  <th className="px-3 py-2">Prioridad</th>
+                  <th className="px-3 py-2">Cola</th>
+                  <th className="px-3 py-2">Agente</th>
+                  <th className="px-3 py-2 text-right">SLA</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredTickets.map((t) => (
+                  <tr
+                    key={t.id}
+                    onClick={() => {
+                      setSelected(t);
+                      setViewMode("split");
+                    }}
+                    className="cursor-pointer hover:bg-violet-50/40"
+                  >
+                    <td className="px-3 py-2.5 font-mono font-semibold text-violet-700">
+                      {t.ticket_number}
+                    </td>
+                    <td className="max-w-[300px] truncate px-3 py-2.5 font-medium text-slate-900">
+                      {t.title}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
+                        {statusNameMap.get(t.status_code) ?? t.status_code}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                          PRIORITY_STYLES[t.priority_code] ?? "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {t.priority_code}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-600">{t.support_group_name ?? "-"}</td>
+                    <td className="px-3 py-2.5 text-slate-700">
+                      {t.assignee_name ?? "Sin asignar"}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                          t.sla_flag.is_paused
+                            ? "border-amber-300 bg-amber-50 text-amber-800"
+                            : FLAG_STYLES[t.sla_flag.flag]
+                        }`}
+                      >
+                        {t.sla_flag.is_paused ? "Pausa" : t.sla_flag.label} ({t.sla_flag.percent}%)
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        /* SPLIT MASTER-DETAIL VIEW (~32% compact collapsible list + ~68% wide detail) */
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+          {!listCollapsed && (
+            <div className="w-full shrink-0 space-y-2.5 lg:w-[32%] lg:min-w-[300px] lg:max-w-[390px]">
+              {/* Compact search + quick filters */}
+              <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-2.5">
+                <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 px-2.5 py-1.5">
+                  <Search className="h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    value={listSearch}
+                    onChange={(e) => setListSearch(e.target.value)}
+                    placeholder="Buscar ticket, título o agente..."
+                    className="w-full text-xs outline-none"
+                  />
                 </div>
-                {selected.hold_reason && (
-                  <p className="mt-1">
-                    <strong>Motivo:</strong> {selected.hold_reason}
-                  </p>
-                )}
-                {selected.estimated_resume_at && (
-                  <p className="mt-0.5">
-                    <strong>Reanudación estimada:</strong>{" "}
-                    {new Date(selected.estimated_resume_at).toLocaleString("es-PA")}
-                  </p>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                  >
+                    <option value="">Estado: todos</option>
+                    {statuses.map((st) => (
+                      <option key={st.code} value={st.code}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={priorityFilter}
+                    onChange={(e) => setPriorityFilter(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                  >
+                    <option value="">Prioridad: todas</option>
+                    <option value="critica">Crítica</option>
+                    <option value="alta">Alta</option>
+                    <option value="media">Media</option>
+                    <option value="baja">Baja</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Compact ticket cards */}
+              <div className="max-h-[72vh] space-y-2 overflow-y-auto pr-0.5">
+                {filteredTickets.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
+                    Sin tickets que coincidan con el filtro.
+                  </div>
+                ) : (
+                  filteredTickets.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setSelected(t)}
+                      className={`w-full cursor-pointer rounded-2xl border p-3 text-left transition ${
+                        selected?.id === t.id
+                          ? "border-violet-500 bg-violet-50/30 ring-1 ring-violet-200"
+                          : "border-slate-200 bg-white hover:border-slate-300"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="font-mono text-[11px] font-bold text-violet-700">
+                            {t.ticket_number}
+                          </span>
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase ${
+                              PRIORITY_STYLES[t.priority_code] ?? "bg-slate-100 text-slate-700"
+                            }`}
+                          >
+                            {t.priority_code}
+                          </span>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                            t.sla_flag.is_paused
+                              ? "border-amber-300 bg-amber-50 text-amber-800"
+                              : FLAG_STYLES[t.sla_flag.flag]
+                          }`}
+                        >
+                          <Flag className="h-2.5 w-2.5" />
+                          {t.sla_flag.percent}%
+                        </span>
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-xs font-semibold text-slate-900">
+                        {t.title}
+                      </p>
+                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                          {statusNameMap.get(t.status_code) ?? t.status_code}
+                        </span>
+                        <span className="truncate">
+                          {t.assignee_name ?? "Sin asignar"}
+                        </span>
+                      </div>
+                    </button>
+                  ))
                 )}
               </div>
-            )}
+            </div>
+          )}
 
-            {/* Captured resolution / cancel / reopen summary */}
-            {(selected.root_cause ||
-              selected.solution ||
-              selected.cancel_reason ||
-              selected.last_reopen_reason) && (
-              <div className="space-y-1 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
-                {selected.root_cause && (
-                  <p>
-                    <strong>Causa raíz:</strong> {selected.root_cause}
-                  </p>
-                )}
-                {selected.solution && (
-                  <p>
-                    <strong>Solución:</strong> {selected.solution}
-                  </p>
-                )}
-                {selected.cancel_reason && (
-                  <p>
-                    <strong>Motivo cancelación:</strong> {selected.cancel_reason}
-                  </p>
-                )}
-                {selected.last_reopen_reason && (
-                  <p>
-                    <strong>Último motivo de reapertura:</strong> {selected.last_reopen_reason}
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Dual SLA Compliance (Response vs Resolution) & Support Level (Phase 2) */}
-            {selected.sla_status && (
-              <div className="space-y-2 rounded-2xl border border-slate-200 bg-[#FAFAFC] p-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <span className="font-semibold text-slate-800">
-                    {selected.sla_status.policy.name}
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                      {selected.support_level || "L1"}
-                      {selected.support_group_name ? ` · ${selected.support_group_name}` : ""}
+          {selected && (
+            <div className="min-w-0 flex-1 space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xs">
+              {/* Ticket Header */}
+              <div className="border-b border-slate-100 pb-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-bold text-violet-700">
+                      {selected.ticket_number}
                     </span>
-                    <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
-                      {selected.sla_status.policy.calendar_mode === "24x7"
-                        ? "24×7"
-                        : "Horario laboral"}
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        PRIORITY_STYLES[selected.priority_code] ?? "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {selected.priority_code}
+                    </span>
+                    <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-800">
+                      {statusNameMap.get(selected.status_code) ?? selected.status_code}
+                    </span>
+                    {(selected.reopen_count ?? 0) > 0 && (
+                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                        Reabierto ×{selected.reopen_count}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    {selected.support_group_name && (
+                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-semibold text-indigo-700">
+                        {selected.support_level || "L1"} · {selected.support_group_name}
+                      </span>
+                    )}
+                    <span>
+                      Agente:{" "}
+                      <strong className="text-slate-800">
+                        {selected.assignee_name ?? "Sin asignar"}
+                      </strong>
                     </span>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                    <p className="text-[10px] font-semibold uppercase text-slate-400">
-                      SLA Respuesta
-                    </p>
-                    <p className="mt-0.5 text-xs font-bold text-slate-900">
-                      {selected.sla_status.response.label} ({selected.sla_status.response.percent}%)
-                    </p>
-                    <p className="text-[10px] text-slate-500">
-                      Meta: {selected.sla_status.response.target_minutes} min
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-slate-200 bg-white p-2.5">
-                    <p className="text-[10px] font-semibold uppercase text-slate-400">
-                      SLA Resolución
-                    </p>
-                    <p className="mt-0.5 text-xs font-bold text-slate-900">
-                      {selected.sla_status.resolution.label} ({selected.sla_status.resolution.percent}%)
-                    </p>
-                    <p className="text-[10px] text-slate-500">
-                      Meta: {selected.sla_status.resolution.target_minutes} min
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
+                <h3 className="mt-2 text-lg font-bold text-slate-900">{selected.title}</h3>
+                <p className="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-slate-600">
+                  {selected.description}
+                </p>
 
-            {/* Lifecycle timing */}
-            <div className="space-y-1.5 rounded-2xl bg-slate-50 p-3 text-xs text-slate-600">
+                {/* Compact Dual SLA Bar */}
+                {selected.sla_status && (
+                  <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                    <div className="rounded-xl border border-slate-200 bg-[#FAFAFC] px-3 py-2 text-xs">
+                      <p className="text-[10px] font-semibold uppercase text-slate-400">
+                        Política SLA
+                      </p>
+                      <p className="truncate font-semibold text-slate-800">
+                        {selected.sla_status.policy.name}
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        {selected.sla_status.policy.calendar_mode === "24x7"
+                          ? "Reloj 24×7"
+                          : "Horario laboral"}
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
+                      <p className="text-[10px] font-semibold uppercase text-slate-400">
+                        SLA Respuesta
+                      </p>
+                      <p className="font-bold text-slate-900">
+                        {selected.sla_status.response.label} ({selected.sla_status.response.percent}%)
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        Meta: {selected.sla_status.response.target_minutes} min
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs">
+                      <p className="text-[10px] font-semibold uppercase text-slate-400">
+                        SLA Resolución
+                      </p>
+                      <p className="font-bold text-slate-900">
+                        {selected.sla_status.resolution.label} (
+                        {selected.sla_status.resolution.percent}%)
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        Meta: {selected.sla_status.resolution.target_minutes} min
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {selected.sla_flag.is_paused && (
+                  <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <PauseCircle className="h-3.5 w-3.5 text-amber-600" />
+                      Reloj de SLA en Pausa Real
+                    </span>
+                    {selected.hold_reason && <span> · Motivo: {selected.hold_reason}</span>}
+                  </div>
+                )}
+              </div>
+
+              {/* 5 Clean Internal Detail Tabs */}
+              <div className="flex flex-wrap gap-1.5 border-b border-slate-100 pb-3">
+                {[
+                  {
+                    id: "conversation" as const,
+                    label: `Conversación y Notas (${comments.length})`,
+                    icon: MessageSquare,
+                  },
+                  { id: "details" as const, label: "Detalles y Triage", icon: SlidersHorizontal },
+                  { id: "tasks" as const, label: "Tareas y Worklog", icon: ListChecks },
+                  {
+                    id: "cmdb" as const,
+                    label: `CMDB y Vínculos (${linkedAssets.length})`,
+                    icon: Database,
+                  },
+                  {
+                    id: "history" as const,
+                    label: `Historial (${transitionHistory.length + escalationHistory.length})`,
+                    icon: History,
+                  },
+                ].map((tab) => {
+                  const Icon = tab.icon;
+                  const active = detailTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setDetailTab(tab.id)}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? "gradient-primary text-white shadow-2xs"
+                          : "border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* TAB 2: DETALLES Y TRIAGE */}
+              {detailTab === "details" && (
+                <div className="space-y-4">
+                  {/* Captured resolution / cancel / reopen summary */}
+                  {(selected.root_cause ||
+                    selected.solution ||
+                    selected.cancel_reason ||
+                    selected.last_reopen_reason) && (
+                    <div className="space-y-1 rounded-2xl border border-slate-200 bg-slate-50/70 p-3 text-xs text-slate-700">
+                      {selected.root_cause && (
+                        <p>
+                          <strong>Causa raíz:</strong> {selected.root_cause}
+                        </p>
+                      )}
+                      {selected.solution && (
+                        <p>
+                          <strong>Solución:</strong> {selected.solution}
+                        </p>
+                      )}
+                      {selected.cancel_reason && (
+                        <p>
+                          <strong>Motivo cancelación:</strong> {selected.cancel_reason}
+                        </p>
+                      )}
+                      {selected.last_reopen_reason && (
+                        <p>
+                          <strong>Último motivo de reapertura:</strong>{" "}
+                          {selected.last_reopen_reason}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Lifecycle timing */}
+                  <div className="space-y-1.5 rounded-2xl bg-slate-50 p-3.5 text-xs text-slate-600">
               <div className="flex items-center gap-1.5 font-medium text-slate-800">
                 <Clock className="h-3.5 w-3.5 text-violet-600" />
                 <span>Cronometraje del Ciclo de Vida</span>
@@ -1297,18 +1623,86 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
                       </option>
                     ))}
                   </select>
-                  <select
-                    value={assigneeId}
-                    onChange={(e) => setAssigneeId(e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
-                  >
-                    <option value="">Sin ingeniero asignado</option>
-                    {users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.display_name} ({u.upn})
-                      </option>
-                    ))}
-                  </select>
+
+                  {/* Searchable Agent Picker (only authorized agents/supervisors, queue members first) */}
+                  <div className="relative">
+                    <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5">
+                      <Search className="h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        value={
+                          agentPickerOpen
+                            ? agentQuery
+                            : agentResults.find((u) => u.id === assigneeId)?.display_name ||
+                              users.find((u) => u.id === assigneeId)?.display_name ||
+                              ""
+                        }
+                        onFocus={() => setAgentPickerOpen(true)}
+                        onChange={(e) => {
+                          setAgentQuery(e.target.value);
+                          setAgentPickerOpen(true);
+                        }}
+                        placeholder="Buscar agente / supervisor..."
+                        className="w-full text-xs outline-none"
+                      />
+                      {assigneeId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAssigneeId("");
+                            setAgentQuery("");
+                          }}
+                          className="cursor-pointer text-[10px] text-slate-400 hover:text-rose-600"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    {agentPickerOpen && (
+                      <div className="absolute z-30 mt-1 max-h-48 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white p-1 shadow-lg">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAssigneeId("");
+                            setAgentQuery("");
+                            setAgentPickerOpen(false);
+                          }}
+                          className="w-full cursor-pointer rounded-lg px-2.5 py-1.5 text-left text-[11px] text-slate-500 hover:bg-slate-50"
+                        >
+                          Sin ingeniero asignado
+                        </button>
+                        {agentResults.length === 0 ? (
+                          <p className="px-2.5 py-2 text-[11px] text-slate-400">
+                            Sin agentes autorizados encontrados.
+                          </p>
+                        ) : (
+                          agentResults.map((u) => (
+                            <button
+                              key={u.id}
+                              type="button"
+                              onClick={() => {
+                                setAssigneeId(u.id);
+                                setAgentQuery("");
+                                setAgentPickerOpen(false);
+                              }}
+                              className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] hover:bg-violet-50 ${
+                                assigneeId === u.id ? "bg-violet-50 font-semibold text-violet-900" : ""
+                              }`}
+                            >
+                              <span className="truncate">
+                                {u.display_name}
+                                <span className="ml-1 text-[10px] text-slate-400">({u.upn})</span>
+                              </span>
+                              {u.in_selected_group && (
+                                <span className="ml-1.5 shrink-0 rounded-full bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-800">
+                                  En cola
+                                </span>
+                              )}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -1473,9 +1867,19 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
               </button>
               {triageMsg && <p className="text-[11px] font-medium text-emerald-700">{triageMsg}</p>}
             </div>
+                </div>
+              )}
 
-            {/* Escalation History (Phase 2) */}
-            {escalationHistory.length > 0 && (
+              {/* TAB 5: HISTORIAL */}
+              {detailTab === "history" && (
+                <div className="space-y-4">
+                  {escalationHistory.length === 0 && transitionHistory.length === 0 && (
+                    <p className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">
+                      Aún no hay transiciones ni escalamientos registrados para este ticket.
+                    </p>
+                  )}
+                  {/* Escalation History (Phase 2) */}
+                  {escalationHistory.length > 0 && (
               <div className="space-y-2 rounded-2xl border border-slate-200 p-3.5 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold text-slate-900">
                   <ArrowUpRight className="h-3.5 w-3.5 text-violet-600" />
@@ -1546,54 +1950,73 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
                 </div>
               </div>
             )}
-
-            {/* Phase 6: Auto-linked CMDB CIs & Create KB Article from resolved ticket */}
-            {(linkedAssets.length > 0 ||
-              selected.status_code === "resuelto" ||
-              selected.status_code === "cerrado") && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/60 p-3 text-xs">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Database className="h-3.5 w-3.5 text-indigo-600" />
-                  <span className="font-semibold text-slate-700">CIs CMDB:</span>
-                  {linkedAssets.length === 0 ? (
-                    <span className="text-[11px] text-slate-400">Ninguno vinculado</span>
-                  ) : (
-                    linkedAssets.map((a) => (
-                      <span
-                        key={a.id}
-                        className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-800"
-                      >
-                        {a.asset_tag} · {a.name}
-                      </span>
-                    ))
-                  )}
                 </div>
-                {(selected.status_code === "resuelto" || selected.status_code === "cerrado") && (
-                  <button
-                    type="button"
-                    onClick={handleCreateKbFromTicket}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
-                  >
-                    <BookOpen className="h-3 w-3" /> Crear artículo KB
-                  </button>
-                )}
-              </div>
-            )}
+              )}
 
-            {/* Phase 5: Tasks, Worklog, Relations/Merge & CSAT */}
-            <TicketProductivityPanel
-              ticketId={selected.id}
-              token={token}
-              allTickets={tickets}
-              users={users}
-              onTicketMutated={() => {
-                loadTickets();
-                loadTicketDetail(selected.id);
-              }}
-            />
+              {/* TAB 4: CMDB Y VÍNCULOS */}
+              {detailTab === "cmdb" && (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 text-xs">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Database className="h-3.5 w-3.5 text-indigo-600" />
+                      <span className="font-semibold text-slate-700">CIs CMDB vinculados:</span>
+                      {linkedAssets.length === 0 ? (
+                        <span className="text-[11px] text-slate-400">Ninguno vinculado</span>
+                      ) : (
+                        linkedAssets.map((a) => (
+                          <span
+                            key={a.id}
+                            className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-800"
+                          >
+                            {a.asset_tag} · {a.name}
+                          </span>
+                        ))
+                      )}
+                    </div>
+                    {(selected.status_code === "resuelto" || selected.status_code === "cerrado") && (
+                      <button
+                        type="button"
+                        onClick={handleCreateKbFromTicket}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                      >
+                        <BookOpen className="h-3 w-3" /> Crear artículo KB
+                      </button>
+                    )}
+                  </div>
+                  <TicketProductivityPanel
+                    ticketId={selected.id}
+                    token={token}
+                    allTickets={tickets}
+                    users={users}
+                    initialSubTab="links"
+                    onTicketMutated={() => {
+                      loadTickets();
+                      loadTicketDetail(selected.id);
+                    }}
+                  />
+                </div>
+              )}
 
-            {/* Comentarios Públicos vs Notas Internas Privadas (Phase 5) */}
-            <div className="space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">
+              {/* TAB 3: TAREAS Y WORKLOG */}
+              {detailTab === "tasks" && (
+                <TicketProductivityPanel
+                  ticketId={selected.id}
+                  token={token}
+                  allTickets={tickets}
+                  users={users}
+                  initialSubTab="tasks"
+                  onTicketMutated={() => {
+                    loadTickets();
+                    loadTicketDetail(selected.id);
+                  }}
+                />
+              )}
+
+              {/* TAB 1: CONVERSACIÓN Y NOTAS */}
+              {detailTab === "conversation" && (
+                <div className="space-y-4">
+                  {/* Comentarios Públicos vs Notas Internas Privadas (Phase 5) */}
+                  <div className="space-y-2.5 rounded-2xl border border-slate-200 p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-semibold text-slate-900">
                   Conversación y Notas Internas ({comments.length})
@@ -1719,9 +2142,12 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
                 </button>
               </div>
             )}
-          </div>
-        )}
-      </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

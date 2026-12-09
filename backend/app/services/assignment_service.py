@@ -6,12 +6,13 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import (
     AssignmentRule,
     LifecycleAuditEvent,
+    Role,
     SupportGroup,
     SupportGroupMember,
     Ticket,
@@ -19,6 +20,7 @@ from app.db.models import (
     TicketStatus,
     TicketTransitionLog,
     User,
+    UserCatalogRole,
 )
 
 TERMINAL_FALLBACK_CODES = {"resuelto", "cerrado", "cancelado"}
@@ -178,12 +180,29 @@ def pick_agent_for_group(
     if mode == "manual":
         return None, "manual", group
 
+    # Enforce authorized support roles (technician / supervisor / admin_global) so
+    # auto-assign never picks an end_user even if accidentally added to a queue.
+    authorized_agent_ids = (
+        select(UserCatalogRole.user_id)
+        .join(Role, Role.id == UserCatalogRole.role_id)
+        .where(
+            or_(
+                Role.is_technician_role.is_(True),
+                Role.code.in_(("admin_global", "supervisor", "technician")),
+            ),
+            or_(
+                UserCatalogRole.catalog_id == group.catalog_id,
+                UserCatalogRole.catalog_id.is_(None),
+            ),
+        )
+    )
     member_rows = db.execute(
         select(User)
         .join(SupportGroupMember, SupportGroupMember.user_id == User.id)
         .where(
             SupportGroupMember.group_id == group.id,
             User.is_active.is_(True),
+            User.id.in_(authorized_agent_ids),
         )
         .order_by(SupportGroupMember.created_at.asc(), User.id.asc())
     ).scalars().all()

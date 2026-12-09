@@ -392,6 +392,9 @@ class TicketService:
             select(TicketStatus).where(
                 TicketStatus.catalog_id == catalog_id,
                 TicketStatus.is_initial.is_(True),
+                TicketStatus.is_reopen_status.is_(False),
+                TicketStatus.is_terminal.is_(False),
+                TicketStatus.code != "reabierto",
                 TicketStatus.is_active.is_(True),
             )
         )

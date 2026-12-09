@@ -1,13 +1,13 @@
 import uuid
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import require_permission
-from app.db.models import AdComputer, AdDomain, AdGroupRoleMapping, AdRoom, User
+from app.db.models import AdComputer, AdDomain, AdGroupRoleMapping, AdRoom, Role, User
 from app.db.session import get_db
 from app.services.config_audit_service import ConfigAuditService
 from app.services.ldap_service import LdapService
@@ -160,16 +160,105 @@ def sync_ad_domain(
     return result
 
 
+@router.get("/ad/domains/{domain_id}/groups")
+def search_ad_security_groups(
+    domain_id: uuid.UUID,
+    q: str = Query(default="", max_length=120),
+    limit: int = Query(default=30, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("rbac.manage")),
+) -> list[dict[str, Any]]:
+    """Read-only LDAP search of Active Directory security groups."""
+    domain = db.scalar(select(AdDomain).where(AdDomain.id == domain_id))
+    if domain is None:
+        raise HTTPException(status_code=404, detail="Dominio AD no encontrado")
+    svc = LdapService(db)
+    try:
+        return svc.search_security_groups(domain, query=q, limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Error LDAP al buscar grupos: {exc}") from exc
+
+
+@router.get("/ad/group-mappings")
+def list_group_mappings(
+    ad_domain_id: uuid.UUID | None = Query(default=None),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("rbac.manage")),
+) -> list[dict[str, Any]]:
+    stmt = select(AdGroupRoleMapping)
+    if ad_domain_id is not None:
+        stmt = stmt.where(AdGroupRoleMapping.ad_domain_id == ad_domain_id)
+    rows = list(db.scalars(stmt.order_by(AdGroupRoleMapping.group_name.asc())))
+    roles_by_id = {r.id: r for r in db.scalars(select(Role))}
+    domains_by_id = {d.id: d for d in db.scalars(select(AdDomain))}
+    return [
+        {
+            "id": str(m.id),
+            "ad_domain_id": str(m.ad_domain_id),
+            "domain_name": domains_by_id[m.ad_domain_id].domain_name
+            if m.ad_domain_id in domains_by_id
+            else "",
+            "group_dn": m.group_dn,
+            "group_name": m.group_name,
+            "role_id": str(m.role_id),
+            "role_code": roles_by_id[m.role_id].code if m.role_id in roles_by_id else "",
+            "role_name": roles_by_id[m.role_id].name if m.role_id in roles_by_id else "",
+            "catalog_id": str(m.catalog_id) if m.catalog_id else None,
+        }
+        for m in rows
+    ]
+
+
 @router.post("/ad/group-mappings", status_code=status.HTTP_201_CREATED)
 def create_group_mapping(
     payload: GroupMappingCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("rbac.manage")),
+    current_user: User = Depends(require_permission("rbac.manage")),
 ) -> dict[str, Any]:
     mapping = AdGroupRoleMapping(**payload.model_dump())
     db.add(mapping)
+    db.flush()
+    ConfigAuditService(db).record(
+        section="directory",
+        entity_type="ad_group_role_mapping",
+        entity_id=mapping.id,
+        catalog_id=mapping.catalog_id,
+        action="create",
+        actor=current_user,
+        after_value={
+            "group_dn": mapping.group_dn,
+            "group_name": mapping.group_name,
+            "role_id": str(mapping.role_id),
+        },
+        summary=f"Grupo AD '{mapping.group_name}' vinculado a rol ITSM",
+    )
     db.commit()
-    return {"id": str(mapping.id), "group_name": mapping.group_name}
+    return {"id": str(mapping.id), "group_name": mapping.group_name, "group_dn": mapping.group_dn}
+
+
+@router.delete("/ad/group-mappings/{mapping_id}")
+def delete_group_mapping(
+    mapping_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("rbac.manage")),
+) -> dict[str, Any]:
+    mapping = db.scalar(select(AdGroupRoleMapping).where(AdGroupRoleMapping.id == mapping_id))
+    if mapping is None:
+        raise HTTPException(status_code=404, detail="Mapeo de grupo AD no encontrado")
+    before = {"group_dn": mapping.group_dn, "group_name": mapping.group_name}
+    db.delete(mapping)
+    ConfigAuditService(db).record(
+        section="directory",
+        entity_type="ad_group_role_mapping",
+        entity_id=mapping_id,
+        catalog_id=mapping.catalog_id,
+        action="delete",
+        actor=current_user,
+        before_value=before,
+        summary=f"Mapeo de grupo AD '{before['group_name']}' eliminado",
+    )
+    db.commit()
+    return {"deleted": True, "id": str(mapping_id)}
 
 
 @router.get("/ad/directory")

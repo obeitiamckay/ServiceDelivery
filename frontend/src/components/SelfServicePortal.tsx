@@ -12,6 +12,7 @@ import {
   ThumbsUp,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import type { AttachmentPolicy, CurrentUserProfile } from "../App";
 import { ServiceCatalogPortal } from "./ServiceCatalogPortal";
 
 interface MyTicketItem {
@@ -57,7 +58,19 @@ interface PublicArticle {
 
 const PROGRESS_LABELS = ["Recibido", "En atención", "En espera", "Resuelto", "Cerrado"];
 
-export function SelfServicePortal({ catalogId, token }: { catalogId: string; token: string }) {
+export function SelfServicePortal({
+  catalogId,
+  token,
+  currentUser,
+  showSlaToEndUser = false,
+  attachmentPolicy,
+}: {
+  catalogId: string;
+  token: string;
+  currentUser?: CurrentUserProfile | null;
+  showSlaToEndUser?: boolean;
+  attachmentPolicy?: AttachmentPolicy;
+}) {
   const [tab, setTab] = useState<"my_tickets" | "catalog" | "kb">("my_tickets");
   const [myTickets, setMyTickets] = useState<MyTicketItem[]>([]);
   const [selected, setSelected] = useState<MyTicketItem | null>(null);
@@ -534,7 +547,16 @@ export function SelfServicePortal({ catalogId, token }: { catalogId: string; tok
       )}
 
       {/* TAB 2: SERVICE CATALOG */}
-      {tab === "catalog" && <ServiceCatalogPortal catalogId={catalogId} token={token} />}
+      {tab === "catalog" && (
+        <ServiceCatalogPortal
+          catalogId={catalogId}
+          token={token}
+          currentUser={currentUser}
+          canManage={false}
+          showSlaBadge={showSlaToEndUser}
+          attachmentPolicy={attachmentPolicy}
+        />
+      )}
 
       {/* TAB 3: PUBLIC KB */}
       {tab === "kb" && (

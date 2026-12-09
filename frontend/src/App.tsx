@@ -4,7 +4,6 @@ import {
   AlertCircle,
   BookOpen,
   Bug,
-  CheckCircle2,
   Database,
   GitPullRequest,
   Inbox,
@@ -19,6 +18,7 @@ import {
 import { es } from "./i18n/es";
 import { AuthGate } from "./components/AuthGate";
 import { SetupWizard } from "./components/SetupWizard";
+import { OperationalInbox } from "./components/OperationalInbox";
 import { TicketBoard } from "./components/TicketBoard";
 import { ProblemsBoard } from "./components/ProblemsBoard";
 import { ChangesBoard } from "./components/ChangesBoard";
@@ -31,7 +31,7 @@ import { AnalyticsDashboard } from "./components/AnalyticsDashboard";
 import { AlertPopups } from "./components/AlertPopups";
 import { SettingsConsole } from "./components/SettingsConsole";
 
-interface HealthInfo {
+export interface HealthInfo {
   status: string;
   app: string;
   version: string;
@@ -39,7 +39,14 @@ interface HealthInfo {
   database_version: string;
 }
 
-interface SystemInfo {
+export interface AttachmentPolicy {
+  max_file_mb?: number;
+  max_files_per_request?: number;
+  allowed_extensions?: string[];
+  blocked_extensions?: string[];
+}
+
+export interface SystemInfo {
   organization_name: string;
   logo_url?: string | null;
   timezone?: string;
@@ -48,6 +55,22 @@ interface SystemInfo {
   max_catalogs: number;
   active_catalog_count: number;
   setup_completed: boolean;
+  show_sla_to_end_user?: boolean;
+  attachment_policy?: AttachmentPolicy;
+}
+
+export interface CurrentUserProfile {
+  id?: string;
+  upn: string;
+  email?: string;
+  display_name: string;
+  department?: string | null;
+  location?: string | null;
+  ip_phone?: string | null;
+  roles?: string[];
+  is_admin?: boolean;
+  is_staff?: boolean;
+  permissions?: string[];
 }
 
 interface CatalogSummary {
@@ -73,27 +96,32 @@ type ActiveView =
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("sd_token"));
-  const [currentUser, setCurrentUser] = useState<{ upn: string; display_name: string } | null>(
-    () => {
-      const raw = localStorage.getItem("sd_user");
-      return raw ? JSON.parse(raw) : null;
-    }
-  );
+  const [currentUser, setCurrentUser] = useState<CurrentUserProfile | null>(() => {
+    const raw = localStorage.getItem("sd_user");
+    return raw ? JSON.parse(raw) : null;
+  });
   const [health, setHealth] = useState<HealthInfo | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [catalogs, setCatalogs] = useState<CatalogSummary[]>([]);
   const [selectedCatalogId, setSelectedCatalogId] = useState<string>("");
   const [activeView, setActiveView] = useState<ActiveView>("dashboard");
+  const [focusTicketId, setFocusTicketId] = useState<string | null>(null);
   const [wizardPaused, setWizardPaused] = useState(false);
   const [sessionChecked, setSessionChecked] = useState(false);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
-  const refreshData = () => {
+  const isStaff = Boolean(currentUser?.is_staff);
+  const isAdmin = Boolean(currentUser?.is_admin);
+  const canManageCatalog =
+    isAdmin || Boolean(currentUser?.permissions?.includes("catalog.manage_params"));
+
+  const refreshData = (staffFlag?: boolean) => {
     fetch("/api/v1/system/info")
       .then((r) => (r.ok ? r.json() : null))
       .then((info: SystemInfo | null) => {
         setSystemInfo(info);
-        if (info && !info.setup_completed && !wizardPaused) {
+        const allowWizard = staffFlag ?? Boolean(currentUser?.is_staff);
+        if (info && !info.setup_completed && !wizardPaused && allowWizard) {
           setActiveView("wizard");
         }
       })
@@ -130,7 +158,7 @@ export function App() {
     }
     let cancelled = false;
     fetch("/api/v1/auth/me", { headers: { Authorization: `Bearer ${token}` } })
-      .then((r) => {
+      .then(async (r) => {
         if (cancelled) return;
         if (r.status === 401) {
           localStorage.removeItem("sd_token");
@@ -140,12 +168,20 @@ export function App() {
           setSessionNotice("Tu sesión expiró. Inicia sesión nuevamente.");
           return;
         }
+        const me: CurrentUserProfile | null = r.ok ? await r.json() : null;
+        if (me) {
+          setCurrentUser(me);
+          localStorage.setItem("sd_user", JSON.stringify(me));
+          if (!me.is_staff) {
+            setActiveView("portal");
+          }
+        }
         setSessionChecked(true);
         fetch("/api/v1/health")
           .then((hr) => (hr.ok ? hr.json() : null))
           .then(setHealth)
           .catch(() => null);
-        refreshData();
+        refreshData(Boolean(me?.is_staff));
       })
       .catch(() => {
         if (!cancelled) {
@@ -185,11 +221,12 @@ export function App() {
     setToken(null);
     setCurrentUser(null);
     setWizardPaused(false);
+    setFocusTicketId(null);
   };
 
-  // First-boot commercial onboarding experience
+  // First-boot commercial onboarding experience (only for staff/admin)
   const forceOnboardingScreen =
-    systemInfo !== null && !systemInfo.setup_completed && !wizardPaused;
+    isStaff && systemInfo !== null && !systemInfo.setup_completed && !wizardPaused;
 
   if (forceOnboardingScreen) {
     return (
@@ -228,8 +265,8 @@ export function App() {
           token={token}
           onActivated={() => {
             setWizardPaused(false);
-            refreshData();
-            setActiveView("tickets");
+            refreshData(true);
+            setActiveView("dashboard");
           }}
           onPause={() => {
             setWizardPaused(true);
@@ -240,12 +277,32 @@ export function App() {
     );
   }
 
+  const navItems: Array<{ label: string; icon: typeof Inbox; view: ActiveView }> = isStaff
+    ? [
+        { label: es.nav.inbox, icon: Inbox, view: "dashboard" },
+        { label: "Portal Autoservicio", icon: Sparkles, view: "portal" },
+        { label: es.nav.tickets, icon: Layers, view: "tickets" },
+        { label: "Problemas", icon: Bug, view: "problems" },
+        { label: "Cambios (CAB)", icon: GitPullRequest, view: "changes" },
+        { label: "Base de Conocimiento", icon: BookOpen, view: "kb" },
+        { label: "CMDB y Licencias", icon: Database, view: "cmdb" },
+        { label: "Catálogo de Servicios", icon: LayoutGrid, view: "catalog" },
+        ...(isAdmin ? [{ label: es.nav.wizard, icon: Wand2, view: "wizard" as const }] : []),
+        ...(isAdmin ? [{ label: "Roles e Intermedios", icon: Shield, view: "roles" as const }] : []),
+        { label: es.nav.analytics, icon: Activity, view: "analytics" },
+      ]
+    : [
+        { label: "Portal Autoservicio", icon: Sparkles, view: "portal" },
+        { label: "Catálogo de Servicios", icon: LayoutGrid, view: "catalog" },
+        { label: "Base de Conocimiento", icon: BookOpen, view: "kb" },
+      ];
+
   return (
     <div className="flex min-h-screen bg-white text-slate-900">
       <AlertPopups token={token} />
 
       {/* Sidebar */}
-      <aside className="flex w-64 flex-col border-r border-slate-200/80 bg-[#FAFAFC] px-4 py-5">
+      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-200/80 bg-[#FAFAFC] px-3.5 py-5">
         <div className="mb-4 flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-2xs">
           <div className="flex items-center gap-2.5 overflow-hidden">
             {systemInfo?.logo_url ? (
@@ -264,8 +321,9 @@ export function App() {
                 {systemInfo?.organization_name ?? es.appName}
               </p>
               <p className="text-[11px] text-slate-500">
-                Catálogos: {systemInfo?.active_catalog_count ?? 0}/
-                {systemInfo?.max_catalogs ?? 5}
+                {isStaff
+                  ? `Catálogos: ${systemInfo?.active_catalog_count ?? 0}/${systemInfo?.max_catalogs ?? 5}`
+                  : "Portal de Usuario"}
               </p>
             </div>
           </div>
@@ -287,19 +345,7 @@ export function App() {
         )}
 
         <nav className="flex-1 space-y-1 text-sm">
-          {[
-            { label: es.nav.inbox, icon: Inbox, view: "dashboard" as const },
-            { label: "Portal Autoservicio", icon: Sparkles, view: "portal" as const },
-            { label: es.nav.tickets, icon: Layers, view: "tickets" as const },
-            { label: "Problemas", icon: Bug, view: "problems" as const },
-            { label: "Cambios (CAB)", icon: GitPullRequest, view: "changes" as const },
-            { label: "Base de Conocimiento", icon: BookOpen, view: "kb" as const },
-            { label: "CMDB y Licencias", icon: Database, view: "cmdb" as const },
-            { label: "Catálogo de Servicios", icon: LayoutGrid, view: "catalog" as const },
-            { label: es.nav.wizard, icon: Wand2, view: "wizard" as const },
-            { label: "Roles e Intermedios", icon: Shield, view: "roles" as const },
-            { label: es.nav.analytics, icon: Activity, view: "analytics" as const },
-          ].map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeView === item.view;
             return (
@@ -307,32 +353,34 @@ export function App() {
                 key={item.label}
                 type="button"
                 onClick={() => setActiveView(item.view)}
-                className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left font-medium transition ${
+                className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-left text-[13px] font-medium transition ${
                   isActive
                     ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80"
                     : "text-slate-600 hover:bg-white/70 hover:text-slate-900"
                 }`}
               >
-                <Icon className="h-4 w-4 text-violet-600" />
-                {item.label}
+                <Icon className="h-4 w-4 shrink-0 text-violet-600" />
+                <span className="truncate">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
         <div className="mt-4 space-y-1 border-t border-slate-200/70 pt-3">
-          <button
-            type="button"
-            onClick={() => setActiveView("settings")}
-            className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium ${
-              activeView === "settings"
-                ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80"
-                : "text-slate-600 hover:bg-white hover:text-slate-900"
-            }`}
-          >
-            <Settings className="h-4 w-4 text-violet-600" />
-            Administración
-          </button>
+          {isStaff && (
+            <button
+              type="button"
+              onClick={() => setActiveView("settings")}
+              className={`flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-[13px] font-medium ${
+                activeView === "settings"
+                  ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80"
+                  : "text-slate-600 hover:bg-white hover:text-slate-900"
+              }`}
+            >
+              <Settings className="h-4 w-4 text-violet-600" />
+              Administración
+            </button>
+          )}
           <button
             type="button"
             onClick={logout}
@@ -345,9 +393,9 @@ export function App() {
       </aside>
 
       {/* Main Content */}
-      <main className="flex-1 px-8 py-6">
-        {systemInfo && !systemInfo.setup_completed && activeView !== "wizard" && (
-          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+      <main className="min-w-0 flex-1 px-6 py-5">
+        {isStaff && systemInfo && !systemInfo.setup_completed && activeView !== "wizard" && (
+          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
             <div className="flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
               <span>
@@ -365,12 +413,14 @@ export function App() {
           </div>
         )}
 
-        <header className="mb-8 flex items-center justify-between border-b border-slate-100 pb-5">
+        <header className="mb-6 flex items-center justify-between border-b border-slate-100 pb-4">
           <div>
-            <h1 className="text-xl font-semibold tracking-tight text-slate-900">
+            <h1 className="text-lg font-semibold tracking-tight text-slate-900">
               {systemInfo?.organization_name || es.appName}
             </h1>
-            <p className="text-sm text-slate-500">{es.subtitle}</p>
+            <p className="text-xs text-slate-500">
+              {es.subtitle} · {currentUser?.display_name || currentUser?.upn}
+            </p>
           </div>
           {activeView === "wizard" && (
             <button
@@ -383,13 +433,13 @@ export function App() {
           )}
         </header>
 
-        {activeView === "wizard" && (
+        {activeView === "wizard" && isStaff && (
           <SetupWizard
             token={token}
             onActivated={() => {
               setWizardPaused(false);
-              refreshData();
-              setActiveView("tickets");
+              refreshData(true);
+              setActiveView("dashboard");
             }}
             onPause={() => {
               setWizardPaused(true);
@@ -398,28 +448,43 @@ export function App() {
           />
         )}
 
-        {activeView === "roles" && <RoleManager token={token} />}
+        {activeView === "roles" && isAdmin && <RoleManager token={token} />}
 
-        {activeView === "settings" && (
+        {activeView === "settings" && isStaff && (
           <SettingsConsole
             catalogId={selectedCatalogId}
             token={token}
-            onConfigChanged={refreshData}
+            isAdmin={isAdmin}
+            health={health}
+            systemInfo={systemInfo}
+            onConfigChanged={() => refreshData(true)}
           />
         )}
 
         {activeView === "portal" &&
           (selectedCatalogId ? (
-            <SelfServicePortal catalogId={selectedCatalogId} token={token} />
+            <SelfServicePortal
+              catalogId={selectedCatalogId}
+              token={token}
+              currentUser={currentUser}
+              showSlaToEndUser={Boolean(systemInfo?.show_sla_to_end_user)}
+              attachmentPolicy={systemInfo?.attachment_policy}
+            />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+              No hay catálogos activos todavía.
             </div>
           ))}
 
         {activeView === "tickets" &&
+          isStaff &&
           (selectedCatalogId ? (
-            <TicketBoard catalogId={selectedCatalogId} token={token} />
+            <TicketBoard
+              catalogId={selectedCatalogId}
+              token={token}
+              initialTicketId={focusTicketId}
+              onTicketFocused={() => setFocusTicketId(null)}
+            />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
               No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
@@ -427,20 +492,22 @@ export function App() {
           ))}
 
         {activeView === "problems" &&
+          isStaff &&
           (selectedCatalogId ? (
             <ProblemsBoard catalogId={selectedCatalogId} token={token} />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+              No hay catálogos activos todavía.
             </div>
           ))}
 
         {activeView === "changes" &&
+          isStaff &&
           (selectedCatalogId ? (
             <ChangesBoard catalogId={selectedCatalogId} token={token} />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+              No hay catálogos activos todavía.
             </div>
           ))}
 
@@ -449,71 +516,63 @@ export function App() {
             <KnowledgeBaseBoard catalogId={selectedCatalogId} token={token} />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+              No hay catálogos activos todavía.
             </div>
           ))}
 
         {activeView === "cmdb" &&
+          isStaff &&
           (selectedCatalogId ? (
             <CmdbBoard catalogId={selectedCatalogId} token={token} />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+              No hay catálogos activos todavía.
             </div>
           ))}
 
         {activeView === "catalog" &&
           (selectedCatalogId ? (
-            <ServiceCatalogPortal catalogId={selectedCatalogId} token={token} />
+            <ServiceCatalogPortal
+              catalogId={selectedCatalogId}
+              token={token}
+              currentUser={currentUser}
+              canManage={canManageCatalog}
+              showSlaBadge={isStaff && Boolean(systemInfo?.show_sla_to_end_user || isAdmin)}
+              attachmentPolicy={systemInfo?.attachment_policy}
+            />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
-              No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
+              No hay catálogos activos todavía.
             </div>
           ))}
 
         {activeView === "analytics" &&
+          isStaff &&
           (selectedCatalogId ? (
             <AnalyticsDashboard catalogId={selectedCatalogId} token={token} />
+          ) : (
+            <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+              No hay catálogos activos todavía.
+            </div>
+          ))}
+
+        {activeView === "dashboard" &&
+          isStaff &&
+          (selectedCatalogId ? (
+            <OperationalInbox
+              catalogId={selectedCatalogId}
+              token={token}
+              onOpenTicket={(tid) => {
+                setFocusTicketId(tid);
+                setActiveView("tickets");
+              }}
+              onGoToTickets={() => setActiveView("tickets")}
+            />
           ) : (
             <div className="rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
               No hay catálogos activos todavía. Ejecuta el Asistente de Configuración para comenzar.
             </div>
           ))}
-
-        {activeView === "dashboard" && (
-          <section className="grid gap-4 md:grid-cols-3">
-            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-500">Motor de Base de Datos</span>
-                <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-              </div>
-              <p className="text-lg font-semibold text-slate-900">
-                {health ? "PostgreSQL Activo" : "Conectando..."}
-              </p>
-              <p className="mt-1 truncate text-xs text-slate-500">
-                {health?.database_version ?? "Verificando conexión con backend"}
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs">
-              <span className="text-xs font-medium text-slate-500">Idioma y Zona Horaria</span>
-              <p className="mt-2 text-lg font-semibold text-slate-900">
-                {systemInfo?.language_mode === "bilingual" ? "Español / Inglés" : "Solo Español"}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                {systemInfo?.timezone ?? "America/Panama"} · Configurable en Administración
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-2xs">
-              <span className="text-xs font-medium text-slate-500">Capacidad Multi-Catálogo</span>
-              <p className="gradient-primary-text mt-2 text-lg font-bold">
-                {systemInfo?.active_catalog_count ?? 0} / {systemInfo?.max_catalogs ?? 5} Instancias
-              </p>
-              <p className="mt-1 text-xs text-slate-500">{es.status.catalogLimit}</p>
-            </div>
-          </section>
-        )}
       </main>
     </div>
   );

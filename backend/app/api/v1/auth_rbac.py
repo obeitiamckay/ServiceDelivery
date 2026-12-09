@@ -2,9 +2,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.security import (
@@ -15,7 +15,13 @@ from app.core.security import (
     require_permission,
     verify_password,
 )
-from app.db.models import LifecycleAuditEvent, Role, User
+from app.db.models import (
+    LifecycleAuditEvent,
+    Role,
+    SupportGroupMember,
+    User,
+    UserCatalogRole,
+)
 from app.db.session import get_db
 from app.services.config_audit_service import ConfigAuditService
 from app.services.ldap_service import LdapService
@@ -141,19 +147,40 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any
     db.commit()
 
     token = create_access_token(user_id=authenticated_user.id, upn=authenticated_user.upn)
-    perms = sorted(get_user_permissions(db, authenticated_user.id))
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {
-            "id": str(authenticated_user.id),
-            "upn": authenticated_user.upn,
-            "display_name": authenticated_user.display_name,
-            "department": authenticated_user.department,
-            "location": authenticated_user.location,
-            "ip_phone": authenticated_user.ip_phone,
-            "permissions": perms,
-        },
+        "user": _serialize_me(db, authenticated_user),
+    }
+
+
+def _serialize_me(db: Session, user: User) -> dict[str, Any]:
+    perms = sorted(get_user_permissions(db, user.id))
+    role_rows = list(
+        db.scalars(
+            select(Role)
+            .join(UserCatalogRole, UserCatalogRole.role_id == Role.id)
+            .where(UserCatalogRole.user_id == user.id)
+        )
+    )
+    role_codes = sorted({r.code for r in role_rows})
+    is_admin = "admin_global" in role_codes or "system.maintenance" in perms
+    is_staff = is_admin or any(
+        r.is_technician_role or r.code in ("supervisor", "technician", "admin_global")
+        for r in role_rows
+    )
+    return {
+        "id": str(user.id),
+        "upn": user.upn,
+        "email": user.email or user.upn,
+        "display_name": user.display_name,
+        "department": user.department,
+        "location": user.location,
+        "ip_phone": user.ip_phone,
+        "roles": role_codes,
+        "is_admin": is_admin,
+        "is_staff": is_staff,
+        "permissions": perms,
     }
 
 
@@ -161,20 +188,120 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any
 def get_me(
     current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> dict[str, Any]:
-    return {
-        "id": str(current_user.id),
-        "upn": current_user.upn,
-        "display_name": current_user.display_name,
-        "department": current_user.department,
-        "location": current_user.location,
-        "ip_phone": current_user.ip_phone,
-        "permissions": sorted(get_user_permissions(db, current_user.id)),
-    }
+    return _serialize_me(db, current_user)
 
 
 @router.get("/rbac/permissions")
 def list_available_permissions() -> list[dict[str, str]]:
     return ALL_PERMISSIONS
+
+
+@router.get("/rbac/users/search")
+def search_users(
+    q: str = Query(default="", max_length=120),
+    catalog_id: uuid.UUID | None = Query(default=None),
+    support_group_id: uuid.UUID | None = Query(default=None),
+    only_agents: bool = Query(default=True),
+    limit: int = Query(default=20, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Scalable server-side user search (10,000+ AD accounts) with support-role & queue prioritization."""
+    stmt = select(User).where(User.is_active.is_(True))
+
+    if only_agents:
+        agent_role_subq = (
+            select(UserCatalogRole.user_id)
+            .join(Role, Role.id == UserCatalogRole.role_id)
+            .where(
+                or_(
+                    Role.is_technician_role.is_(True),
+                    Role.code.in_(("admin_global", "supervisor", "technician")),
+                )
+            )
+        )
+        if catalog_id is not None:
+            agent_role_subq = agent_role_subq.where(
+                or_(
+                    UserCatalogRole.catalog_id == catalog_id,
+                    UserCatalogRole.catalog_id.is_(None),
+                )
+            )
+        stmt = stmt.where(User.id.in_(agent_role_subq))
+
+    term = q.strip()
+    if term:
+        pattern = f"%{term}%"
+        stmt = stmt.where(
+            or_(
+                User.display_name.ilike(pattern),
+                User.upn.ilike(pattern),
+                User.email.ilike(pattern),
+                User.department.ilike(pattern),
+                User.username.ilike(pattern),
+            )
+        )
+
+    total = int(db.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
+
+    group_member_ids: set[uuid.UUID] = set()
+    if support_group_id is not None:
+        group_member_ids = set(
+            db.scalars(
+                select(SupportGroupMember.user_id).where(
+                    SupportGroupMember.group_id == support_group_id
+                )
+            )
+        )
+
+    if group_member_ids:
+        # Order members of the selected support group first, then alphabetically
+        from sqlalchemy import case
+
+        order_expr = case((User.id.in_(group_member_ids), 0), else_=1)
+        rows = list(
+            db.scalars(
+                stmt.order_by(order_expr.asc(), User.display_name.asc()).offset(offset).limit(limit)
+            )
+        )
+    else:
+        rows = list(
+            db.scalars(stmt.order_by(User.display_name.asc()).offset(offset).limit(limit))
+        )
+
+    user_ids = [u.id for u in rows]
+    roles_by_user: dict[uuid.UUID, list[str]] = {}
+    if user_ids:
+        for uid, rcode in db.execute(
+            select(UserCatalogRole.user_id, Role.code)
+            .join(Role, Role.id == UserCatalogRole.role_id)
+            .where(UserCatalogRole.user_id.in_(user_ids))
+        ):
+            roles_by_user.setdefault(uid, [])
+            if rcode not in roles_by_user[uid]:
+                roles_by_user[uid].append(rcode)
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": [
+            {
+                "id": str(u.id),
+                "upn": u.upn,
+                "display_name": u.display_name,
+                "email": u.email or u.upn,
+                "department": u.department,
+                "location": u.location,
+                "ip_phone": u.ip_phone,
+                "auth_source": u.auth_source,
+                "roles": roles_by_user.get(u.id, []),
+                "in_selected_group": u.id in group_member_ids,
+            }
+            for u in rows
+        ],
+    }
 
 
 @router.get("/rbac/users")

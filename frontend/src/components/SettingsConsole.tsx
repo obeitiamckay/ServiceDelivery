@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Building2,
+  CheckCircle2,
   Clock,
   Database,
   FolderTree,
@@ -16,6 +17,8 @@ import {
   Users,
   Zap,
 } from "lucide-react";
+import type { HealthInfo, SystemInfo } from "../App";
+import { es } from "../i18n/es";
 import { apiFetch } from "../lib/api";
 import { OrganizationConfigEditor } from "./config/OrganizationConfigEditor";
 import { ScheduleConfigEditor } from "./config/ScheduleConfigEditor";
@@ -34,6 +37,9 @@ import { ConfigAuditViewer } from "./config/ConfigAuditViewer";
 interface SettingsConsoleProps {
   catalogId: string;
   token: string;
+  isAdmin?: boolean;
+  health?: HealthInfo | null;
+  systemInfo?: SystemInfo | null;
   onConfigChanged?: () => void;
 }
 
@@ -59,6 +65,7 @@ const NAV_ITEMS: Array<{
   label: string;
   icon: typeof Building2;
   requiresCatalog?: boolean;
+  adminOnly?: boolean;
 }> = [
   { key: "organization", label: "Organización y Numeración", icon: Building2 },
   { key: "schedule", label: "Horario Laboral y Feriados", icon: Clock, requiresCatalog: true },
@@ -73,11 +80,18 @@ const NAV_ITEMS: Array<{
   { key: "productivity", label: "Productividad y CSAT", icon: Star, requiresCatalog: true },
   { key: "workflows", label: "Motor de Workflow", icon: Zap, requiresCatalog: true },
   { key: "cmdb", label: "CMDB y Oracle ERP", icon: Database, requiresCatalog: true },
-  { key: "maint", label: "Mantenimiento Servidor", icon: Terminal },
+  { key: "maint", label: "Mantenimiento Servidor", icon: Terminal, adminOnly: true },
   { key: "audit", label: "Bitácora de Configuración", icon: History },
 ];
 
-export function SettingsConsole({ catalogId, token, onConfigChanged }: SettingsConsoleProps) {
+export function SettingsConsole({
+  catalogId,
+  token,
+  isAdmin = true,
+  health,
+  systemInfo,
+  onConfigChanged,
+}: SettingsConsoleProps) {
   const [section, setSection] = useState<AdminSection>("organization");
   const [erpUrl, setErpUrl] = useState("");
   const [erpToken, setErpToken] = useState("");
@@ -139,7 +153,7 @@ export function SettingsConsole({ catalogId, token, onConfigChanged }: SettingsC
         <p className="px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
           Centro de Administración
         </p>
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin).map((item) => {
           const Icon = item.icon;
           const active = section === item.key;
           return (
@@ -282,14 +296,58 @@ export function SettingsConsole({ catalogId, token, onConfigChanged }: SettingsC
                 </button>
               </div>
             )}
-            {section === "maint" && (
-              <div className="space-y-4">
+            {section === "maint" && isAdmin && (
+              <div className="space-y-5">
                 <div className="flex items-center gap-2">
                   <Terminal className="h-5 w-5 text-violet-600" />
                   <h3 className="text-base font-semibold text-slate-900">
-                    Mantenimiento del Servidor (Rocky Linux 10)
+                    Mantenimiento y Salud del Servidor (Rocky Linux 10)
                   </h3>
                 </div>
+
+                {/* Technical Server Status Cards (moved from Bandeja — admin_global only) */}
+                <div className="grid gap-3 md:grid-cols-3">
+                  <div className="rounded-2xl border border-slate-200 bg-[#FAFAFC] p-4">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-slate-500">
+                        Motor de Base de Datos
+                      </span>
+                      <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                    </div>
+                    <p className="text-sm font-semibold text-slate-900">
+                      {health ? "PostgreSQL Activo" : "Verificando..."}
+                    </p>
+                    <p className="mt-1 truncate text-[11px] text-slate-500">
+                      {health?.database_version ?? "Conectando con backend"}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-[#FAFAFC] p-4">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Idioma y Zona Horaria
+                    </span>
+                    <p className="mt-1.5 text-sm font-semibold text-slate-900">
+                      {systemInfo?.language_mode === "bilingual"
+                        ? "Español / Inglés"
+                        : "Solo Español"}
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {systemInfo?.timezone ?? "America/Panama"}
+                    </p>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-[#FAFAFC] p-4">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      Capacidad Multi-Catálogo
+                    </span>
+                    <p className="gradient-primary-text mt-1.5 text-sm font-bold">
+                      {systemInfo?.active_catalog_count ?? 0} / {systemInfo?.max_catalogs ?? 5}{" "}
+                      Instancias
+                    </p>
+                    <p className="mt-1 text-[11px] text-slate-500">{es.status.catalogLimit}</p>
+                  </div>
+                </div>
+
                 <p className="text-xs text-slate-500">
                   Operaciones administrativas seguras ejecutadas en el servidor. Requieren rol
                   Administrador Global.
