@@ -59,6 +59,21 @@ def test_rocky10_packaging_files_and_https_ports_exist():
     assert "listen 443 ssl" in nginx_conf
     assert "return 301 https://" in nginx_conf
 
+    for script_name in (
+        "install-rocky10.sh",
+        "upgrade-rocky10.sh",
+        "backup-db.sh",
+        "build-offline-bundle.sh",
+        "restart-services.sh",
+    ):
+        res = subprocess.run(
+            ["bash", "-n", str(deploy / "scripts" / script_name)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"Syntax error in {script_name}: {res.stderr}"
+
 
 def test_web_maintenance_admin_only_and_worker_cycle(db, monkeypatch):
     client = TestClient(app)

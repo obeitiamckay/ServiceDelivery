@@ -1,7 +1,7 @@
 [Unit]
 Description=ServiceDelivery ITSM FastAPI Backend
-After=network.target postgresql-17.service
-Wants=postgresql-17.service
+After=network-online.target postgresql.service postgresql-16.service postgresql-17.service postgresql-18.service
+Wants=network-online.target
 
 [Service]
 Type=simple

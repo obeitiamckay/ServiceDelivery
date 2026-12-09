@@ -1,6 +1,6 @@
 [Unit]
 Description=ServiceDelivery SLA, Email & Scheduled Reports Worker
-After=network.target postgresql-17.service
+After=network-online.target postgresql.service postgresql-16.service postgresql-17.service postgresql-18.service
 
 [Service]
 Type=oneshot

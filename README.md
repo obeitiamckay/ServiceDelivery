@@ -76,23 +76,41 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 
 ## Despliegue y actualización en Rocky Linux 10
 
-### Instalación inicial
+### Instalación limpia en un solo comando (servidor Rocky Linux 10 recién restaurado)
 ```bash
-sudo bash deploy/rocky10/scripts/install-rocky10.sh
+curl -fsSL https://raw.githubusercontent.com/obeitiamckay/ServiceDelivery/main/deploy/rocky10/scripts/install-rocky10.sh | sudo bash
+```
+También puedes pasar opciones (por ejemplo, dominio TLS propio o rama):
+```bash
+curl -fsSL https://raw.githubusercontent.com/obeitiamckay/ServiceDelivery/main/deploy/rocky10/scripts/install-rocky10.sh | sudo bash -s -- --domain itsm.empresa.com
+```
+El instalador todo-en-uno ([install-rocky10.sh](deploy/rocky10/scripts/install-rocky10.sh)) realiza automáticamente:
+- **Validaciones previas (preflight):** usuario `root`, disco libre ≥ 2 GB, puertos `80`/`443` (neutraliza Apache `httpd` si compite), conectividad HTTPS y registro completo en `/var/log/servicedelivery/install_*.log`.
+- **Detección dinámica de versiones:** Python ≥ 3.12 (3.12 / 3.13 / 3.14), PostgreSQL nativo o PGDG (16 / 17 / 18+ con `pg_hba.conf` en `scram-sha-256` verificado por TCP) y Node.js ≥ 20 (con descarga automática de Node 22 LTS y symlinks en `/usr/local/bin` si falta o falla `c-ares`).
+- **Nginx sin conflictos:** desactiva automáticamente el bloque `server` por defecto de `/etc/nginx/nginx.conf`, genera certificado TLS con SAN y valida con `nginx -t`.
+- **Servicios, seguridad y prueba automática:** aplica todas las migraciones Alembic (`0001` → `0020`), valida `sudoers` con `visudo -cf`, configura SELinux persistente (`semanage`/`restorecon`), `firewalld`, `crond`, arranca API + Scheduler + Sidecar + Nginx y ejecuta **smoke tests automáticos** (`/api/v1/health`, HTTPS SPA y `backup-db.sh`).
+
+### Instalación 100% offline (paquete único `.tar.gz`)
+En un equipo con internet:
+```bash
+bash deploy/rocky10/scripts/build-offline-bundle.sh
+```
+En el servidor Rocky Linux 10 sin internet:
+```bash
+mkdir -p /tmp/sd-offline && tar -xzf servicedelivery-offline-rocky10.tar.gz -C /tmp/sd-offline
+sudo bash /tmp/sd-offline/INSTALL_OFFLINE.sh
 ```
 
-### Actualización de versión (pull + build + migraciones + reinicio)
+### Actualización de versión (respaldo + pull + build + migraciones + reinicio)
 ```bash
-sudo bash deploy/rocky10/scripts/upgrade-rocky10.sh
+sudo bash /opt/servicedelivery/scripts/upgrade-rocky10.sh
 ```
-El script realiza respaldo de PostgreSQL (`pg_dump -Fc`), actualiza el repositorio (`git pull --ff-only`), instala dependencias, compila el frontend (`npm ci && npm run build`), aplica las migraciones (`alembic upgrade head`, incluida `0012_phase0_config_wizard`) y reinicia `servicedelivery-api.service` y `servicedelivery-scheduler.timer`.
+El script realiza respaldo de PostgreSQL (`backup-db.sh`), actualiza el repositorio (`git pull --ff-only`), instala dependencias de backend/sidecar, compila el frontend (`npm ci && npm run build`), aplica las migraciones (`alembic upgrade head`) y reinicia `servicedelivery-api.service`, `servicedelivery-scheduler.timer` y `servicedelivery-sidecar.service` verificando salud por HTTP y HTTPS.
 
-### Ejecución de pruebas en Rocky Linux 10
+### Ejecución de pruebas en Rocky Linux 10 (en base de datos aislada)
 ```bash
 cd /opt/servicedelivery/backend
 set -a && source /etc/servicedelivery/servicedelivery.env && set +a
-/opt/servicedelivery/venv/bin/alembic upgrade head
-/opt/servicedelivery/venv/bin/pytest -v tests/test_phase0_wizard_config.py
-# Suite completa:
-/opt/servicedelivery/venv/bin/pytest -v
+# Ejecutar siempre contra una BD temporal aislada (nunca contra servicedesk en producción)
+DATABASE_URL="${DATABASE_URL%/*}/servicedesk_test" /opt/servicedelivery/venv/bin/pytest -v
 ```
