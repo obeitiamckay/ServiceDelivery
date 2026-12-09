@@ -217,7 +217,7 @@ def test_phase4_change_lifecycle_types_cab_reject_windows_and_ci_conflicts(db: S
             "upn": "cab1@empresa.local",
             "display_name": "Aprobador CAB 1",
             "password": "Password123!",
-            "role_id": roles["catalog_admin"],
+            "role_id": roles["supervisor"],
             "catalog_id": cat_id,
         },
     ).json()
@@ -228,7 +228,7 @@ def test_phase4_change_lifecycle_types_cab_reject_windows_and_ci_conflicts(db: S
             "upn": "cab2@empresa.local",
             "display_name": "Aprobador CAB 2",
             "password": "Password123!",
-            "role_id": roles["catalog_admin"],
+            "role_id": roles["supervisor"],
             "catalog_id": cat_id,
         },
     ).json()
