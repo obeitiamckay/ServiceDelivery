@@ -76,7 +76,7 @@ def test_exact_workload_utilization_effectiveness_formulas_and_executive_dashboa
     param.apply_recommended_statuses(cat_id)
     param.apply_recommended_priorities(cat_id)
 
-    grp = SupportGroup(catalog_id=cat_id, name="Mesa de Ayuda", support_level="L1")
+    grp = SupportGroup(catalog_id=cat_id, code="mesa_ayuda", name="Mesa de Ayuda", support_level="L1")
     cat = TicketCategory(catalog_id=cat_id, name="Redes", default_ticket_type="incidente")
     db.add_all([grp, cat])
     db.flush()
