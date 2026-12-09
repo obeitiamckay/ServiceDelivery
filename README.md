@@ -61,6 +61,13 @@ Toda la configuración queda editable en cualquier momento desde **Administraci�
 - **Respuestas predefinidas y plantillas de ticket:** administrables en BD (`canned_responses` y `ticket_templates`, con tareas predefinidas autogeneradas al crear desde plantilla `POST /catalogs/{id}/tickets/from-template/{tpl_id}`).
 - **Encuesta CSAT al resolver/cerrar:** escala configurable (1–3, 1–5 o 1–10) y pregunta editable en `csat_survey_configs`, con resultados y distribución integrados en **Analítica** (`GET /api/v1/catalogs/{id}/analytics`).
 
+## Base de conocimiento y CMDB avanzada (Fase 6)
+
+- **Base de Conocimiento propia (`KnowledgeBaseBoard` + `/api/v1/catalogs/{id}/kb`):** artículos numerados (`KB-XXXX`) con categorías, etiquetas, búsqueda, contador de vistas/utilidad y visibilidad **pública** (portal) o **interna** (solo agentes, bloqueada con `403` para usuarios finales).
+- **Sugerencias automáticas y generación desde tickets:** `GET /catalogs/{id}/kb/suggest` sugiere artículos en vivo al redactar un ticket (por título/categoría), y `POST /tickets/{id}/create-kb-article` convierte un ticket resuelto/cerrado en artículo KB precargando causa raíz y solución.
+- **CMDB con relaciones, impacto y auto-vínculo (`CmdbBoard` + `/api/v1/cmdb`):** relaciones dirigidas entre CIs (`depende_de`, `conecta_con`, `aloja_a`, `respalda_a`), análisis transitivo de **impacto en servicios de negocio** (`GET /cmdb/assets/{id}/impact`), historial de cambios y tickets por CI, y **vínculo automático ticket-CI** al crear un ticket (por nombre de equipo, mención de etiqueta CI o propietario del activo).
+- **Gestión de licencias ligada a la CMDB (`cmdb_licenses`):** control de asientos totales/usados/disponibles, alertas de vencimiento (`activa`/`por_vencer`/`vencida`) y asignación/liberación de licencias a usuarios o activos CMDB.
+
 ## Despliegue y actualización en Rocky Linux 10
 
 ### Instalación inicial

@@ -26,6 +26,7 @@ from app.db.models import (
     UserCatalogRole,
 )
 from app.services.assignment_service import auto_assign_ticket
+from app.services.kb_cmdb_service import auto_link_ticket_cis
 from app.services.schedule_calculator import compute_sla_seconds, compute_working_seconds
 from app.services.sla_policy_service import apply_sla_policy_to_ticket
 
@@ -467,6 +468,8 @@ class TicketService:
         self.db.flush()
         # Apply configurable assignment rules and queue auto-assignment (round-robin / least-loaded)
         auto_assign_ticket(self.db, ticket, requester, now=ts)
+        # Phase 6: Automatically link matching CMDB CIs (by device_name, asset_tag mention, or owner)
+        auto_link_ticket_cis(self.db, ticket, requester, now=ts)
         return ticket
 
     def assign_ticket(

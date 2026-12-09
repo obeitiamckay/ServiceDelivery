@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
+  BookOpen,
   CheckCircle2,
   Clock,
+  Database,
   Flag,
   Globe,
   History,
@@ -149,6 +151,13 @@ interface TicketDetail extends TicketItem {
   available_transitions?: AvailableTransition[];
   transition_history?: TransitionLogItem[];
   escalation_history?: EscalationLogItem[];
+  linked_assets?: Array<{
+    id: string;
+    asset_tag: string;
+    name: string;
+    asset_type_code: string;
+    status: string;
+  }>;
 }
 
 interface QueueSummaryGroup {
@@ -245,6 +254,12 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
     }>
   >([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
+  const [kbSuggestions, setKbSuggestions] = useState<
+    Array<{ id: string; article_number: string; title: string; summary: string }>
+  >([]);
+  const [linkedAssets, setLinkedAssets] = useState<
+    Array<{ id: string; asset_tag: string; name: string; status: string }>
+  >([]);
   const [availableTransitions, setAvailableTransitions] = useState<AvailableTransition[]>([]);
   const [transitionHistory, setTransitionHistory] = useState<TransitionLogItem[]>([]);
   const [escalationHistory, setEscalationHistory] = useState<EscalationLogItem[]>([]);
@@ -299,6 +314,7 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
         setAvailableTransitions(detail.available_transitions ?? []);
         setTransitionHistory(detail.transition_history ?? []);
         setEscalationHistory(detail.escalation_history ?? []);
+        setLinkedAssets(detail.linked_assets ?? []);
       })
       .catch(() => null);
   };
@@ -406,6 +422,40 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
       loadTicketDetail(selected.id);
     }
   }, [selected?.id]);
+
+  useEffect(() => {
+    if (!showCreate || (title.trim().length < 3 && !createCategoryId)) {
+      setKbSuggestions([]);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams();
+      if (title.trim()) params.set("q", title.trim());
+      if (createCategoryId) params.set("category_id", createCategoryId);
+      params.set("limit", "3");
+      apiFetch<Array<{ id: string; article_number: string; title: string; summary: string }>>(
+        `/api/v1/catalogs/${catalogId}/kb/suggest?${params.toString()}`,
+        token
+      )
+        .then(setKbSuggestions)
+        .catch(() => setKbSuggestions([]));
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [showCreate, title, createCategoryId, catalogId, token]);
+
+  const handleCreateKbFromTicket = async () => {
+    if (!selected) return;
+    try {
+      const art = await apiFetch<{ article_number: string; title: string }>(
+        `/api/v1/tickets/${selected.id}/create-kb-article`,
+        token,
+        { method: "POST", body: JSON.stringify({ visibility: "public" }) }
+      );
+      setTriageMsg(`Artículo KB creado: ${art.article_number} (${art.title}).`);
+    } catch (e) {
+      setTriageMsg(e instanceof Error ? e.message : "No se pudo crear el artículo KB");
+    }
+  };
 
   const handleCreate = async () => {
     if (!title.trim() || !description.trim()) return;
@@ -838,6 +888,22 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
             onChange={(e) => setTitle(e.target.value)}
             className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm"
           />
+          {kbSuggestions.length > 0 && (
+            <div className="space-y-1.5 rounded-2xl border border-sky-200 bg-sky-50/70 p-3 text-xs">
+              <p className="inline-flex items-center gap-1.5 font-semibold text-sky-900">
+                <BookOpen className="h-3.5 w-3.5" /> Artículos sugeridos de la Base de Conocimiento:
+              </p>
+              {kbSuggestions.map((art) => (
+                <div key={art.id} className="rounded-xl bg-white px-3 py-2 ring-1 ring-sky-100">
+                  <span className="font-mono text-[10px] font-bold text-violet-700">
+                    {art.article_number}
+                  </span>{" "}
+                  <strong className="text-slate-900">{art.title}</strong>
+                  <p className="mt-0.5 text-[11px] text-slate-500">{art.summary}</p>
+                </div>
+              ))}
+            </div>
+          )}
           <textarea
             rows={3}
             placeholder="Describe brevemente lo sucedido..."
@@ -1478,6 +1544,39 @@ export function TicketBoard({ catalogId, token = "" }: { catalogId: string; toke
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {/* Phase 6: Auto-linked CMDB CIs & Create KB Article from resolved ticket */}
+            {(linkedAssets.length > 0 ||
+              selected.status_code === "resuelto" ||
+              selected.status_code === "cerrado") && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/60 p-3 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Database className="h-3.5 w-3.5 text-indigo-600" />
+                  <span className="font-semibold text-slate-700">CIs CMDB:</span>
+                  {linkedAssets.length === 0 ? (
+                    <span className="text-[11px] text-slate-400">Ninguno vinculado</span>
+                  ) : (
+                    linkedAssets.map((a) => (
+                      <span
+                        key={a.id}
+                        className="rounded-full bg-indigo-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-indigo-800"
+                      >
+                        {a.asset_tag} · {a.name}
+                      </span>
+                    ))
+                  )}
+                </div>
+                {(selected.status_code === "resuelto" || selected.status_code === "cerrado") && (
+                  <button
+                    type="button"
+                    onClick={handleCreateKbFromTicket}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-[11px] font-semibold text-sky-800 hover:bg-sky-100"
+                  >
+                    <BookOpen className="h-3 w-3" /> Crear artículo KB
+                  </button>
+                )}
               </div>
             )}
 

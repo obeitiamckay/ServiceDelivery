@@ -15,6 +15,7 @@ from app.api.v1.catalog_items import router as catalog_items_router
 from app.api.v1.cmdb_itsm import router as cmdb_itsm_router
 from app.api.v1.config_admin import router as config_admin_router
 from app.api.v1.email_channels import router as email_router
+from app.api.v1.kb_cmdb import router as kb_cmdb_router
 from app.api.v1.maintenance import router as maintenance_router
 from app.api.v1.parameterization import router as parameterization_router
 from app.api.v1.problems_changes import router as problems_changes_router
@@ -39,6 +40,7 @@ router.include_router(automation_router)
 router.include_router(email_router)
 router.include_router(catalog_items_router)
 router.include_router(cmdb_itsm_router)
+router.include_router(kb_cmdb_router)
 router.include_router(problems_changes_router)
 router.include_router(productivity_router)
 router.include_router(analytics_router)

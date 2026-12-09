@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user, require_permission
 from app.db.models import (
+    AssetTicketLink,
     CatalogSchedule,
+    CmdbAsset,
     LifecycleAuditEvent,
     MediaObject,
     Role,
@@ -458,6 +460,25 @@ def get_ticket_detail(
             "download_url": f"/api/v1/media/{media.id}",
         }
         for att, media in attachments
+    ]
+    linked_assets = list(
+        db.scalars(
+            select(CmdbAsset)
+            .join(AssetTicketLink, AssetTicketLink.asset_id == CmdbAsset.id)
+            .where(AssetTicketLink.ticket_id == ticket.id)
+            .order_by(CmdbAsset.name.asc())
+        )
+    )
+    data["linked_assets"] = [
+        {
+            "id": str(a.id),
+            "asset_tag": a.asset_tag,
+            "name": a.name,
+            "asset_type_code": a.asset_type_code,
+            "status": a.status,
+            "criticality": a.criticality,
+        }
+        for a in linked_assets
     ]
     return data
 

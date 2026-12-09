@@ -31,10 +31,16 @@ class AssetCreate(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     asset_type_code: str
     status: Literal["activo", "mantenimiento", "retirado"] = "activo"
+    criticality: Literal["baja", "media", "alta", "critica"] = "media"
+    is_business_service: bool = False
     serial_number: str | None = None
     erp_external_id: str | None = None
+    vendor: str | None = None
+    location: str | None = None
+    owner_user_id: uuid.UUID | None = None
     ad_computer_id: uuid.UUID | None = None
     ad_room_id: uuid.UUID | None = None
+    notes: str | None = None
     attributes: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -90,8 +96,13 @@ def list_assets(
             "name": a.name,
             "asset_type_code": a.asset_type_code,
             "status": a.status,
+            "criticality": a.criticality,
+            "is_business_service": a.is_business_service,
             "serial_number": a.serial_number,
             "erp_external_id": a.erp_external_id,
+            "vendor": a.vendor,
+            "location": a.location,
+            "owner_user_id": str(a.owner_user_id) if a.owner_user_id else None,
             "attributes": a.attributes,
         }
         for a in rows
