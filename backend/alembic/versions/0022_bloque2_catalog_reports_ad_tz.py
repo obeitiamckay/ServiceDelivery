@@ -1,6 +1,6 @@
 """Bloque 2: unified category->catalog SLA/queue, AD device/IP enrichment, custom report templates.
 
-Revision ID: 0022_bloque2_catalog_reports_ad_tz
+Revision ID: 0022_bloque2_catalog_reports
 Revises: 0021_bloque1_ux_ad_groups
 Create Date: 2026-12-10 10:10:00.000000
 """
@@ -9,7 +9,7 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = "0022_bloque2_catalog_reports_ad_tz"
+revision = "0022_bloque2_catalog_reports"
 down_revision = "0021_bloque1_ux_ad_groups"
 branch_labels = None
 depends_on = None
