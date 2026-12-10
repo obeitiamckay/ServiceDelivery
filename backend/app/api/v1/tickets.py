@@ -1,6 +1,6 @@
 import socket
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
@@ -47,6 +47,7 @@ from app.services.ticket_service import (
     TicketService,
     TransitionRoleForbiddenError,
     compute_sla_flag,
+    compute_ticket_live_kpis,
 )
 
 router = APIRouter()
@@ -171,6 +172,7 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
                 "device_ip": ticket.client_ip or req_user.device_ip,
                 "is_vip": bool(req_user.is_vip),
             }
+    now_utc = datetime.now(timezone.utc)
     return {
         "id": str(ticket.id),
         "catalog_id": str(ticket.catalog_id),
@@ -219,9 +221,25 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         "sla_resolution_breached": ticket.sla_resolution_breached,
         "sla_paused_at": ticket.sla_paused_at.isoformat() if ticket.sla_paused_at else None,
         "sla_paused_total_seconds": ticket.sla_paused_total_seconds,
-        "sla_flag": compute_sla_flag(ticket, thresholds=thresholds, status_cfg=status_cfg),
+        "sla_flag": compute_sla_flag(
+            ticket,
+            thresholds=thresholds,
+            status_cfg=status_cfg,
+            schedule=schedule,
+            now=now_utc,
+        ),
         "sla_status": compute_dual_sla_status(
-            ticket, thresholds=thresholds, status_cfg=status_cfg, schedule=schedule
+            ticket,
+            thresholds=thresholds,
+            status_cfg=status_cfg,
+            schedule=schedule,
+            now=now_utc,
+        ),
+        "live_kpis": compute_ticket_live_kpis(
+            ticket,
+            status_cfg=status_cfg,
+            schedule=schedule,
+            now=now_utc,
         ),
         "escalation_count": ticket.escalation_count,
         "last_escalated_at": (
@@ -245,6 +263,7 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
 
 
 def _serialize_escalation_log(log: TicketEscalationLog) -> dict[str, Any]:
+    now_utc = datetime.now(timezone.utc)
     return {
         "id": str(log.id),
         "escalation_type": log.escalation_type,
@@ -263,6 +282,7 @@ def _serialize_escalation_log(log: TicketEscalationLog) -> dict[str, Any]:
 
 
 def _serialize_transition_log(log: TicketTransitionLog) -> dict[str, Any]:
+    now_utc = datetime.now(timezone.utc)
     return {
         "id": str(log.id),
         "from_status_code": log.from_status_code,
@@ -286,6 +306,7 @@ def get_client_context(
 ) -> dict[str, Any]:
     client_ip = _detect_client_ip(request)
     device_name = _detect_device_name(request, client_ip)
+    now_utc = datetime.now(timezone.utc)
     return {
         "upn": current_user.upn,
         "display_name": current_user.display_name,
@@ -770,6 +791,7 @@ def update_triage_rules(
         summary="Reglas de campos obligatorios en triage actualizadas",
     )
     db.commit()
+    now_utc = datetime.now(timezone.utc)
     return {"catalog_id": str(cat.id), "required_on_triage": payload.required_on_triage}
 
 
@@ -887,6 +909,7 @@ def add_comment(
         )
     )
     db.commit()
+    now_utc = datetime.now(timezone.utc)
     return {
         "id": str(comment.id),
         "author_name": current_user.display_name,
@@ -1048,6 +1071,7 @@ def get_operational_inbox_summary(
         ).all()
     )
 
+    now_utc = datetime.now(timezone.utc)
     return {
         "counts": {
             "total_open": len(open_tickets),
@@ -1138,6 +1162,7 @@ def upload_ticket_attachment(
     except MediaTooLargeError as exc:
         db.rollback()
         raise HTTPException(status_code=413, detail=str(exc)) from exc
+    now_utc = datetime.now(timezone.utc)
     return {
         "id": str(att.id),
         "media_id": str(media.id),

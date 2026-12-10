@@ -28,7 +28,9 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
+from app.services.config_audit_service import ConfigAuditService
 from app.services.kb_cmdb_service import analyze_ci_impact, suggest_kb_articles
+from app.services.kb_manuals_seeder import seed_or_regenerate_kb_manuals
 from app.services.problem_change_service import next_entity_number
 
 router = APIRouter()
@@ -67,6 +69,10 @@ class KbFromTicketRequest(BaseModel):
     visibility: Literal["public", "internal"] = "public"
     category_name: str | None = None
     tags: list[str] = Field(default_factory=list)
+
+
+class KbSeedManualsRequest(BaseModel):
+    overwrite: bool = False
 
 
 def _serialize_article(db: Session, art: KbArticle) -> dict[str, Any]:
@@ -134,6 +140,44 @@ def list_kb_articles(
         )
     rows = list(db.scalars(stmt.order_by(KbArticle.updated_at.desc())))
     return [_serialize_article(db, a) for a in rows]
+
+
+@router.post("/catalogs/{catalog_id}/kb/manuals/seed")
+def seed_kb_manuals(
+    catalog_id: uuid.UUID,
+    payload: KbSeedManualsRequest | None = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    """Creates or regenerates the 12 step-by-step Spanish KB manuals (11 internal + 1 public)."""
+    overwrite = bool(payload.overwrite) if payload else False
+    result = seed_or_regenerate_kb_manuals(
+        db,
+        catalog_id,
+        author_id=current_user.id,
+        overwrite=overwrite,
+    )
+    ConfigAuditService(db).record(
+        section="knowledge_base",
+        entity_type="kb_manuals",
+        entity_id=str(catalog_id),
+        catalog_id=catalog_id,
+        action="update" if overwrite else "create",
+        actor=current_user,
+        after_value={
+            "overwrite": overwrite,
+            "created": result["created"],
+            "updated": result["updated"],
+            "skipped": result["skipped"],
+        },
+        summary=(
+            f"Manuales KB regenerados (creados={result['created']}, actualizados={result['updated']})"
+            if overwrite
+            else f"Manuales KB cargados (creados={result['created']}, omitidos={result['skipped']})"
+        ),
+    )
+    db.commit()
+    return result
 
 
 @router.get("/catalogs/{catalog_id}/kb/suggest")

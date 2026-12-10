@@ -56,6 +56,29 @@ def compute_working_seconds(
     return total_seconds
 
 
+def is_within_working_hours(dt: datetime, schedule: CatalogSchedule | None) -> bool:
+    """Returns True if dt falls inside an enabled business-hours window (and not on a holiday)."""
+    if schedule is None:
+        return True
+    tz = ZoneInfo(schedule.timezone or "America/Panama")
+    local_dt = dt.astimezone(tz)
+    cur_day = local_dt.date()
+    for h in schedule.holidays or []:
+        if isinstance(h, dict) and h.get("date"):
+            try:
+                if date.fromisoformat(str(h["date"])) == cur_day:
+                    return False
+            except ValueError:
+                pass
+    weekly: dict[str, Any] = schedule.weekly_hours or {}
+    cfg = weekly.get(WEEKDAY_KEYS[cur_day.weekday()])
+    if not isinstance(cfg, dict) or not cfg.get("enabled"):
+        return False
+    win_start = datetime.combine(cur_day, _parse_hhmm(cfg["start"]), tzinfo=tz)
+    win_end = datetime.combine(cur_day, _parse_hhmm(cfg["end"]), tzinfo=tz)
+    return win_start <= local_dt < win_end
+
+
 def compute_sla_seconds(
     start_dt: datetime,
     end_dt: datetime,

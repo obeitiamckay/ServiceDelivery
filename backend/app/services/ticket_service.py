@@ -28,7 +28,11 @@ from app.db.models import (
 from app.services.assignment_service import auto_assign_ticket
 from app.services.kb_cmdb_service import auto_link_ticket_cis
 from app.services.numbering_service import next_atomic_number
-from app.services.schedule_calculator import compute_sla_seconds, compute_working_seconds
+from app.services.schedule_calculator import (
+    compute_sla_seconds,
+    compute_working_seconds,
+    is_within_working_hours,
+)
 from app.services.sla_policy_service import apply_sla_policy_to_ticket
 
 TRANSITION_FIELD_SPECS: dict[str, dict[str, str]] = {
@@ -136,6 +140,82 @@ def compute_sla_flag(
         "paused_total_seconds": ticket.sla_paused_total_seconds,
         "target_minutes": ticket.sla_target_minutes,
         "elapsed_working_seconds": elapsed_working,
+    }
+
+
+def compute_ticket_live_kpis(
+    ticket: Ticket,
+    *,
+    status_cfg: TicketStatus | None = None,
+    schedule: CatalogSchedule | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Computes live per-ticket KPI timers and user-defined Workload / Utilization / Effectiveness."""
+    ts = now or datetime.now(timezone.utc)
+    daily_work_hours = float(getattr(schedule, "daily_work_hours", 7.5) or 7.5)
+    daily_sec = max(1.0, daily_work_hours * 3600.0)
+
+    clock_behavior = status_cfg.clock_behavior if status_cfg is not None else "stopped"
+    tracks_metric = status_cfg.tracks_metric if status_cfg is not None else "none"
+    is_terminal = bool(status_cfg.is_terminal) if status_cfg is not None else ticket.status_code in ("cerrado", "cancelado")
+
+    delta_work_sec = 0
+    is_ticking_now = False
+    if (
+        not is_terminal
+        and clock_behavior in ("running", "paused")
+        and tracks_metric in ("time_to_assign", "active_handling", "wait_user", "wait_vendor")
+        and ticket.last_state_changed_at is not None
+    ):
+        last_dt = (
+            ticket.last_state_changed_at
+            if ticket.last_state_changed_at.tzinfo
+            else ticket.last_state_changed_at.replace(tzinfo=timezone.utc)
+        )
+        delta_work_sec = compute_working_seconds(last_dt, ts, schedule)
+        is_ticking_now = is_within_working_hours(ts, schedule)
+
+    live_assign = int(ticket.time_to_assign_seconds or 0) + (
+        delta_work_sec if tracks_metric == "time_to_assign" else 0
+    )
+    live_active = int(ticket.active_handling_seconds or 0) + (
+        delta_work_sec if tracks_metric == "active_handling" else 0
+    )
+    live_wait_user = int(ticket.wait_user_seconds or 0) + (
+        delta_work_sec if tracks_metric == "wait_user" else 0
+    )
+    live_wait_vendor = int(ticket.wait_vendor_seconds or 0) + (
+        delta_work_sec if tracks_metric == "wait_vendor" else 0
+    )
+
+    sla_target_min = int(ticket.sla_target_minutes or 0)
+    sla_target_sec = max(0, sla_target_min * 60)
+    workload_sec = max(0, sla_target_sec - live_assign)
+
+    work_time_hours = round(live_active / 3600.0, 2)
+    workload_hours = round(workload_sec / 3600.0, 2)
+    utilization_pct = round((live_active / daily_sec) * 100.0, 1)
+    workload_pct = round((workload_sec / daily_sec) * 100.0, 1)
+    effectiveness_pct = round((workload_sec / live_active) * 100.0, 1) if live_active > 0 else None
+
+    return {
+        "computed_at": ts.isoformat(),
+        "daily_work_hours": daily_work_hours,
+        "clock_behavior": clock_behavior,
+        "active_metric": tracks_metric,
+        "is_ticking_now": is_ticking_now,
+        "within_working_hours": is_within_working_hours(ts, schedule),
+        "sla_target_minutes": sla_target_min,
+        "time_to_assign_seconds": live_assign,
+        "active_handling_seconds": live_active,
+        "wait_user_seconds": live_wait_user,
+        "wait_vendor_seconds": live_wait_vendor,
+        "work_time_hours": work_time_hours,
+        "workload_seconds": workload_sec,
+        "workload_hours": workload_hours,
+        "utilization_pct": utilization_pct,
+        "workload_pct": workload_pct,
+        "effectiveness_pct": effectiveness_pct,
     }
 
 

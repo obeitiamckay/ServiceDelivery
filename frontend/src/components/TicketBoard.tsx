@@ -123,6 +123,26 @@ interface RequesterInfo {
   is_vip?: boolean;
 }
 
+interface TicketLiveKpis {
+  computed_at: string;
+  daily_work_hours: number;
+  clock_behavior: string;
+  active_metric: string;
+  is_ticking_now: boolean;
+  within_working_hours: boolean;
+  sla_target_minutes: number;
+  time_to_assign_seconds: number;
+  active_handling_seconds: number;
+  wait_user_seconds: number;
+  wait_vendor_seconds: number;
+  work_time_hours: number;
+  workload_seconds: number;
+  workload_hours: number;
+  utilization_pct: number;
+  workload_pct: number;
+  effectiveness_pct: number | null;
+}
+
 interface TicketItem {
   id: string;
   ticket_number: string;
@@ -159,6 +179,7 @@ interface TicketItem {
   last_reopen_reason?: string | null;
   sla_flag: SlaFlag;
   sla_status?: DualSlaStatus;
+  live_kpis?: TicketLiveKpis;
 }
 
 interface TicketDetail extends TicketItem {
@@ -251,6 +272,15 @@ interface SearchableAgent {
 
 type DetailTab = "conversation" | "details" | "tasks" | "cmdb" | "history";
 
+function formatDurationHms(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${hrs}h ${pad(mins)}m ${pad(secs)}s`;
+}
+
 export function TicketBoard({
   catalogId,
   token = "",
@@ -333,6 +363,7 @@ export function TicketBoard({
   const [escLevel, setEscLevel] = useState<"L1" | "L2" | "L3">("L2");
   const [escSupervisorId, setEscSupervisorId] = useState("");
   const [escReason, setEscReason] = useState("");
+  const [liveTickSec, setLiveTickSec] = useState(0);
 
   // Active transition form modal/drawer
   const [pendingTransition, setPendingTransition] = useState<AvailableTransition | null>(null);
@@ -508,6 +539,15 @@ export function TicketBoard({
       }
     }
   }, [initialTicketId, tickets]);
+
+  useEffect(() => {
+    setLiveTickSec(0);
+    if (!selected?.live_kpis?.is_ticking_now) return;
+    const id = window.setInterval(() => {
+      setLiveTickSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [selected?.id, selected?.live_kpis?.computed_at, selected?.live_kpis?.is_ticking_now]);
 
   const filteredTickets = useMemo(() => {
     const q = listSearch.trim().toLowerCase();
@@ -1401,6 +1441,132 @@ export function TicketBoard({
                   </div>
                 )}
 
+                {/* Live Per-Ticket KPI Bar (Simplified & Always Visible) */}
+                {selected.live_kpis && (() => {
+                  const lk = selected.live_kpis;
+                  const add = lk.is_ticking_now ? liveTickSec : 0;
+                  const assignSec =
+                    lk.time_to_assign_seconds + (lk.active_metric === "time_to_assign" ? add : 0);
+                  const activeSec =
+                    lk.active_handling_seconds + (lk.active_metric === "active_handling" ? add : 0);
+                  const waitUserSec =
+                    lk.wait_user_seconds + (lk.active_metric === "wait_user" ? add : 0);
+                  const waitVendorSec =
+                    lk.wait_vendor_seconds + (lk.active_metric === "wait_vendor" ? add : 0);
+                  const daySec = Math.max(1, (lk.daily_work_hours || 7.5) * 3600);
+                  const slaSec = Math.max(0, (lk.sla_target_minutes || 0) * 60);
+                  const loadSec = Math.max(0, slaSec - assignSec);
+                  const utilPct = ((activeSec / daySec) * 100).toFixed(1);
+                  const loadHours = (loadSec / 3600).toFixed(2);
+                  const loadPct = ((loadSec / daySec) * 100).toFixed(1);
+                  const effPct =
+                    activeSec > 0 ? ((loadSec / activeSec) * 100).toFixed(1) : null;
+
+                  const clockLabel =
+                    lk.clock_behavior === "stopped" || lk.clock_behavior === "excluded"
+                      ? "■ Reloj detenido"
+                      : lk.clock_behavior === "paused"
+                        ? lk.active_metric === "wait_vendor"
+                          ? "⏸ Pausa SLA · Espera Proveedor"
+                          : "⏸ Pausa SLA · Espera Usuario"
+                        : !lk.within_working_hours
+                          ? "◷ Fuera de horario laboral"
+                          : lk.active_metric === "time_to_assign"
+                            ? "● Midiendo: Tiempo de Asignación"
+                            : lk.active_metric === "active_handling"
+                              ? "● Midiendo: Tiempo de Trabajo Activo"
+                              : "● Reloj activo";
+
+                  const clockBadgeClass =
+                    lk.clock_behavior === "paused"
+                      ? "bg-amber-100 text-amber-900"
+                      : lk.is_ticking_now && lk.active_metric === "active_handling"
+                        ? "bg-emerald-100 text-emerald-800"
+                        : lk.is_ticking_now && lk.active_metric === "time_to_assign"
+                          ? "bg-sky-100 text-sky-800"
+                          : "bg-slate-100 text-slate-600";
+
+                  return (
+                    <div className="mt-3 rounded-2xl border border-violet-100 bg-violet-50/40 p-3">
+                      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-800">
+                          <Clock className="h-3.5 w-3.5 text-violet-600" />
+                          <span>KPIs en Vivo del Ticket</span>
+                          <span className="font-normal text-slate-500">
+                            (Base {lk.daily_work_hours} h/día)
+                          </span>
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${clockBadgeClass}`}
+                        >
+                          {clockLabel}
+                        </span>
+                      </div>
+
+                      <div className="grid gap-2 sm:grid-cols-5">
+                        <div className="rounded-xl border border-white/80 bg-white px-2.5 py-1.5">
+                          <p className="text-[10px] font-semibold uppercase text-slate-400">
+                            T. Asignación
+                          </p>
+                          <p className="font-mono text-xs font-bold text-slate-900">
+                            {formatDurationHms(assignSec)}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-white/80 bg-white px-2.5 py-1.5">
+                          <p className="text-[10px] font-semibold uppercase text-slate-400">
+                            T. Trabajo
+                          </p>
+                          <p className="font-mono text-xs font-bold text-emerald-700">
+                            {formatDurationHms(activeSec)}
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-white/80 bg-white px-2.5 py-1.5">
+                          <p className="text-[10px] font-semibold uppercase text-slate-400">
+                            Utilización
+                          </p>
+                          <p className="font-mono text-xs font-bold text-blue-700">
+                            {utilPct}%
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-white/80 bg-white px-2.5 py-1.5">
+                          <p className="text-[10px] font-semibold uppercase text-slate-400">
+                            Carga Neta
+                          </p>
+                          <p className="font-mono text-xs font-bold text-violet-700">
+                            {loadPct}%{" "}
+                            <span className="font-normal text-[10px] text-slate-500">
+                              ({loadHours}h)
+                            </span>
+                          </p>
+                        </div>
+                        <div className="rounded-xl border border-white/80 bg-white px-2.5 py-1.5">
+                          <p className="text-[10px] font-semibold uppercase text-slate-400">
+                            Efectividad
+                          </p>
+                          <p className="font-mono text-xs font-bold text-slate-900">
+                            {effPct !== null ? `${effPct}%` : "—"}
+                          </p>
+                        </div>
+                      </div>
+
+                      {(waitUserSec > 0 || waitVendorSec > 0) && (
+                        <div className="mt-2 flex flex-wrap gap-3 text-[10px] text-amber-800">
+                          {waitUserSec > 0 && (
+                            <span>
+                              Espera Usuario: <strong className="font-mono">{formatDurationHms(waitUserSec)}</strong>
+                            </span>
+                          )}
+                          {waitVendorSec > 0 && (
+                            <span>
+                              Espera Proveedor: <strong className="font-mono">{formatDurationHms(waitVendorSec)}</strong>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {selected.sla_flag.is_paused && (
                   <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                     <span className="inline-flex items-center gap-1.5 font-semibold">
@@ -1503,13 +1669,36 @@ export function TicketBoard({
                 <span className="font-medium">{selected.sla_flag.target_minutes ?? "-"} min</span>
               </p>
               <p>
-                Asignación: {selected.time_to_assign_seconds}s · Atención:{" "}
-                {selected.active_handling_seconds}s
+                Asignación:{" "}
+                <strong className="font-mono">
+                  {formatDurationHms(
+                    selected.live_kpis?.time_to_assign_seconds ?? selected.time_to_assign_seconds
+                  )}
+                </strong>{" "}
+                · Trabajo Activo:{" "}
+                <strong className="font-mono">
+                  {formatDurationHms(
+                    selected.live_kpis?.active_handling_seconds ?? selected.active_handling_seconds
+                  )}
+                </strong>
               </p>
               <p>
-                Espera Usuario: {selected.wait_user_seconds}s · Proveedor:{" "}
-                {selected.wait_vendor_seconds}s · Pausa SLA:{" "}
-                {selected.sla_paused_total_seconds ?? 0}s
+                Espera Usuario:{" "}
+                <strong className="font-mono">
+                  {formatDurationHms(
+                    selected.live_kpis?.wait_user_seconds ?? selected.wait_user_seconds
+                  )}
+                </strong>{" "}
+                · Proveedor:{" "}
+                <strong className="font-mono">
+                  {formatDurationHms(
+                    selected.live_kpis?.wait_vendor_seconds ?? selected.wait_vendor_seconds
+                  )}
+                </strong>{" "}
+                · Pausa SLA:{" "}
+                <strong className="font-mono">
+                  {formatDurationHms(selected.sla_paused_total_seconds ?? 0)}
+                </strong>
               </p>
             </div>
 
