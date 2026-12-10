@@ -65,8 +65,12 @@ def _bootstrap_admin(client: TestClient) -> tuple[str, dict[str, str]]:
     )
     assert boot.status_code == 201
     hdr = {"Authorization": f"Bearer {boot.json()['access_token']}"}
-    cat = client.post("/api/v1/setup-wizard/ensure-catalog", headers=hdr).json()
-    cat_id = cat["catalog_id"]
+    cat = client.post(
+        "/api/v1/setup-wizard/ensure-catalog",
+        headers=hdr,
+        json={"name": "Mesa TI", "slug": "mesa-ti", "department_code": "TI"},
+    ).json()
+    cat_id = cat["id"]
     r_itil = client.post(
         f"/api/v1/setup-wizard/apply-itil-defaults?catalog_id={cat_id}", headers=hdr
     )
