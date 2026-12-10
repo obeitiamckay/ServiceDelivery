@@ -472,7 +472,7 @@ else
 fi
 
 /opt/servicedelivery/venv/bin/python -c \
-  "import fastapi, uvicorn, sqlalchemy, psycopg, alembic, openpyxl, reportlab, ldap3, httpx, jwt, bcrypt" \
+  "import fastapi, uvicorn, sqlalchemy, psycopg, alembic, openpyxl, reportlab, ldap3, httpx, jwt, cryptography, bcrypt" \
   || fail "Faltan librerías críticas en el entorno Python del backend."
 ok "Dependencias Python verificadas (Backend + Sidecar)."
 
