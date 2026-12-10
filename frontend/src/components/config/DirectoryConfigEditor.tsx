@@ -8,6 +8,8 @@ interface AdDomainItem {
   ldap_url: string;
   use_ssl: boolean;
   base_dn: string;
+  allowed_access_group_dn?: string | null;
+  allowed_access_group_name?: string | null;
   is_active: boolean;
   last_sync_at: string | null;
 }
@@ -225,6 +227,29 @@ export function DirectoryConfigEditor({ token, onChanged }: DirectoryConfigEdito
     }
   };
 
+  const handleSetAccessGroup = async (domainId: string, grp: AdSecurityGroup | null) => {
+    setError(null);
+    setMsg(null);
+    try {
+      await apiFetch(`/api/v1/ad/domains/${domainId}/access-group`, token, {
+        method: "PATCH",
+        body: JSON.stringify({
+          allowed_access_group_dn: grp ? grp.dn : null,
+          allowed_access_group_name: grp ? grp.cn : null,
+        }),
+      });
+      await loadAll();
+      setMsg(
+        grp
+          ? `Grupo '${grp.cn}' configurado como requisito para acceder al Catálogo y crear tickets. Ejecuta "Sincronizar" para actualizar permisos.`
+          : "Restricción de grupo de acceso al Portal eliminada."
+      );
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error configurando grupo de acceso al Portal");
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-2">
@@ -352,9 +377,43 @@ export function DirectoryConfigEditor({ token, onChanged }: DirectoryConfigEdito
           <p className="text-[11px] text-slate-600">
             Define qué Grupos de Seguridad de Active Directory otorgan rol de{" "}
             <strong>Agente / Técnico</strong>, <strong>Supervisor</strong> o{" "}
-            <strong>Administrador</strong>. Solo estos usuarios aparecerán para asignación manual y{" "}
-            <strong>Auto-asignar</strong>.
+            <strong>Administrador</strong>, y opcionalmente qué grupo (ej.{" "}
+            <strong>SG.ServiceDesk</strong>) autoriza a usuarios finales a acceder al Catálogo y
+            crear tickets.
           </p>
+
+          {/* Current Portal Access Group banner for active domain */}
+          {(() => {
+            const activeDom = domains.find((d) => d.id === mapDomainId);
+            if (!activeDom) return null;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs">
+                <div>
+                  <span className="font-semibold text-amber-950">
+                    Acceso al Portal / Catálogo / Crear Tickets:{" "}
+                  </span>
+                  {activeDom.allowed_access_group_dn ? (
+                    <span className="rounded-full bg-amber-200/80 px-2.5 py-0.5 font-bold text-amber-950">
+                      Solo miembros de {activeDom.allowed_access_group_name || activeDom.allowed_access_group_dn}
+                    </span>
+                  ) : (
+                    <span className="text-amber-800">
+                      Abierto a todos los usuarios del dominio (sin grupo restringido)
+                    </span>
+                  )}
+                </div>
+                {activeDom.allowed_access_group_dn && (
+                  <button
+                    type="button"
+                    onClick={() => handleSetAccessGroup(activeDom.id, null)}
+                    className="cursor-pointer rounded-full border border-amber-300 bg-white px-3 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                  >
+                    Quitar restricción
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -431,6 +490,13 @@ export function DirectoryConfigEditor({ token, onChanged }: DirectoryConfigEdito
                 className="gradient-primary inline-flex cursor-pointer items-center gap-1 rounded-full px-4 py-1 text-xs font-semibold text-white"
               >
                 <Plus className="h-3.5 w-3.5" /> Vincular Grupo a Rol
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetAccessGroup(mapDomainId, selectedGroup)}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              >
+                <Shield className="h-3.5 w-3.5" /> Usar como Acceso al Portal
               </button>
             </div>
           )}

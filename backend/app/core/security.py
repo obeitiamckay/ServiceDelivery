@@ -115,3 +115,30 @@ def require_permission(permission: str):
         )
 
     return _dependency
+
+
+def ensure_portal_access(db: Session, user: User | None) -> None:
+    """Enforces configurable AD portal/catalog access group (e.g. SG.ServiceDesk) when configured."""
+    if user is None or user.auth_source == "local":
+        return
+    from app.db.models import AdDomain
+
+    gated_domain = db.scalar(
+        select(AdDomain).where(
+            AdDomain.is_active.is_(True),
+            AdDomain.allowed_access_group_dn.is_not(None),
+        )
+    )
+    if gated_domain is None:
+        return
+    perms = get_user_permissions(db, user.id)
+    if "*" in perms or "tickets.create" in perms:
+        return
+    grp_label = gated_domain.allowed_access_group_name or gated_domain.allowed_access_group_dn
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            f"Acceso restringido: tu cuenta no pertenece al grupo de seguridad autorizado ({grp_label}) "
+            "para acceder al catálogo o crear tickets."
+        ),
+    )

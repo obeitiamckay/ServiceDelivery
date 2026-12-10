@@ -351,3 +351,158 @@ def test_bloque2_unified_catalog_custom_reports_ad_enrichment_and_panama_working
     outbox = db.query(EmailOutbox).filter(EmailOutbox.template_code == "scheduled_custom_report").first()
     assert outbox is not None
     assert "Carlos Gerente" in outbox.body_text
+
+
+def test_ad_portal_access_group_gate_restricts_non_members_from_catalog_and_tickets(db):
+    from app.core.security import create_access_token
+    from app.db.models import AdDomain, ServiceCatalogItem
+    from app.services.ldap_service import AdAccessDeniedError, LdapService
+
+    client = TestClient(app)
+    boot = client.post(
+        "/api/v1/auth/bootstrap-admin",
+        json={
+            "upn": "admin@mayszl.com",
+            "display_name": "Admin Gate",
+            "password": "AdminPassword123!",
+        },
+    ).json()
+    admin_hdr = {"Authorization": f"Bearer {boot['access_token']}"}
+    cat_id = uuid.UUID(
+        client.post(
+            "/api/v1/catalogs",
+            json={"slug": "ti-gate", "name": "TI Gate", "department_code": "TI"},
+        ).json()["id"]
+    )
+    param = ParameterizationService(db)
+    param.apply_recommended_statuses(cat_id)
+    param.apply_recommended_priorities(cat_id)
+
+    dom = AdDomain(
+        domain_name="mayszl.com",
+        ldap_url="ldap://10.0.0.1:389",
+        use_ssl=False,
+        base_dn="DC=mayszl,DC=com",
+        bind_dn="CN=svc,DC=mayszl,DC=com",
+        bind_password="secret",
+        is_active=True,
+    )
+    db.add(dom)
+    db.flush()
+
+    # Configure SG.ServiceDesk via PATCH endpoint
+    set_gate = client.patch(
+        f"/api/v1/ad/domains/{dom.id}/access-group",
+        headers=admin_hdr,
+        json={
+            "allowed_access_group_dn": "CN=SG.ServiceDesk,OU=Groups,DC=mayszl,DC=com",
+            "allowed_access_group_name": "SG.ServiceDesk",
+        },
+    )
+    assert set_gate.status_code == 200
+    assert set_gate.json()["allowed_access_group_name"] == "SG.ServiceDesk"
+
+    item = ServiceCatalogItem(
+        catalog_id=cat_id, name="VPN", description="Acceso VPN", is_active=True
+    )
+    db.add(item)
+
+    # LDAP user WITHOUT SG.ServiceDesk membership (no roles) vs WITH membership (end_user role)
+    rbac = RbacService(db)
+    roles = {r.code: r for r in rbac.seed_system_roles()}
+    u_blocked = User(
+        username="externo", upn="externo@mayszl.com", display_name="Usuario Fuera SG", auth_source="ldap"
+    )
+    u_allowed = User(
+        username="autorizado", upn="autorizado@mayszl.com", display_name="Usuario En SG", auth_source="ldap"
+    )
+    db.add_all([u_blocked, u_allowed])
+    db.flush()
+    rbac.assign_user_role(user_id=u_allowed.id, role_id=roles["end_user"].id, catalog_id=None, assigned_via="ad_sync")
+    db.commit()
+
+    hdr_blocked = {"Authorization": f"Bearer {create_access_token(u_blocked.id, u_blocked.upn)}"}
+    hdr_allowed = {"Authorization": f"Bearer {create_access_token(u_allowed.id, u_allowed.upn)}"}
+
+    # Blocked user cannot view catalog items, request services, or create tickets
+    assert client.get(f"/api/v1/catalogs/{cat_id}/items", headers=hdr_blocked).status_code == 403
+    assert client.post(
+        f"/api/v1/catalog-items/{item.id}/request",
+        headers=hdr_blocked,
+        json={"description": "Intento no autorizado"},
+    ).status_code == 403
+    assert client.post(
+        f"/api/v1/catalogs/{cat_id}/tickets",
+        headers=hdr_blocked,
+        json={"ticket_type": "incidente", "title": "Intento", "description": "Bloqueado"},
+    ).status_code == 403
+
+    # Authorized user in SG.ServiceDesk CAN view catalog & request services
+    assert client.get(f"/api/v1/catalogs/{cat_id}/items", headers=hdr_allowed).status_code == 200
+    ok_req = client.post(
+        f"/api/v1/catalog-items/{item.id}/request",
+        headers=hdr_allowed,
+        json={"description": "Solicitud autorizada"},
+    )
+    assert ok_req.status_code == 201
+
+    # Mock LDAP login test: non-member raises AdAccessDeniedError; member succeeds
+    class _Attr:
+        def __init__(self, v):
+            self.value = v
+
+    class _Entry:
+        def __init__(self, dn, attrs):
+            self.entry_dn = dn
+            for k, v in attrs.items():
+                setattr(self, k, _Attr(v))
+
+    class _FakeConn:
+        def __init__(self, entries_by_filter):
+            self.bound = True
+            self._entries_by_filter = entries_by_filter
+            self.entries = []
+
+        def search(self, base_dn, ldap_filter, **kwargs):
+            self.entries = []
+            for pat, ents in self._entries_by_filter.items():
+                if pat in ldap_filter:
+                    self.entries = ents
+                    break
+
+        def unbind(self):
+            pass
+
+    fake_entries = {
+        "externo@mayszl.com": [
+            _Entry(
+                "CN=Externo,DC=mayszl,DC=com",
+                {
+                    "sAMAccountName": "externo",
+                    "displayName": "Usuario Fuera SG",
+                    "mail": "externo@mayszl.com",
+                    "memberOf": ["CN=OtroGrupo,DC=mayszl,DC=com"],
+                },
+            )
+        ],
+        "autorizado@mayszl.com": [
+            _Entry(
+                "CN=Autorizado,DC=mayszl,DC=com",
+                {
+                    "sAMAccountName": "autorizado",
+                    "displayName": "Usuario En SG",
+                    "mail": "autorizado@mayszl.com",
+                    "memberOf": ["CN=SG.ServiceDesk,OU=Groups,DC=mayszl,DC=com"],
+                },
+            )
+        ],
+    }
+
+    ldap_svc = LdapService(db, connection_factory=lambda d, u, p: _FakeConn(fake_entries))
+    with pytest.raises(AdAccessDeniedError):
+        ldap_svc.authenticate_upn("externo@mayszl.com", "ValidPass123!")
+
+    logged_in = ldap_svc.authenticate_upn("autorizado@mayszl.com", "ValidPass123!")
+    assert logged_in is not None
+    assert logged_in.upn == "autorizado@mayszl.com"
+

@@ -24,7 +24,7 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.services.config_audit_service import ConfigAuditService
-from app.services.ldap_service import LdapService
+from app.services.ldap_service import AdAccessDeniedError, LdapService
 from app.services.rbac_service import (
     ALL_PERMISSIONS,
     RbacService,
@@ -125,7 +125,13 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> dict[str, Any
             authenticated_user = user
     else:
         ldap_svc = LdapService(db)
-        authenticated_user = ldap_svc.authenticate_upn(upn, payload.password)
+        try:
+            authenticated_user = ldap_svc.authenticate_upn(upn, payload.password)
+        except AdAccessDeniedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=str(exc),
+            ) from exc
 
     if authenticated_user is None:
         raise HTTPException(

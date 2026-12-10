@@ -405,6 +405,8 @@ class AdDomain(Base):
     room_ou_dn: Mapped[str | None] = mapped_column(String(255), nullable=True)
     room_attribute: Mapped[str | None] = mapped_column(String(128), nullable=True)
     extra_attributes: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
+    allowed_access_group_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    allowed_access_group_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

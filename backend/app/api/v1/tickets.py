@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from app.core.security import get_current_user, require_permission
+from app.core.security import ensure_portal_access, get_current_user, require_permission
 from app.db.models import (
     AssetTicketLink,
     CatalogSchedule,
@@ -391,6 +391,7 @@ def create_ticket(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_permission("tickets.create")),
 ) -> dict[str, Any]:
+    ensure_portal_access(db, current_user)
     client_ip = _detect_client_ip(request)
     device_name = payload.device_name or _detect_device_name(request, client_ip)
     svc = TicketService(db)

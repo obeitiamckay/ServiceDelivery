@@ -9,7 +9,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.v1.tickets import _detect_client_ip, _detect_device_name, _serialize_ticket
-from app.core.security import get_current_user, require_permission
+from app.core.security import (
+    ensure_portal_access,
+    get_current_user,
+    get_optional_current_user,
+    require_permission,
+)
 from app.db.models import (
     EmailOutbox,
     InAppNotification,
@@ -56,8 +61,11 @@ class SharepointLinkCreate(BaseModel):
 
 @router.get("/catalogs/{catalog_id}/items")
 def list_catalog_items(
-    catalog_id: uuid.UUID, db: Session = Depends(get_db)
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_optional_current_user),
 ) -> list[dict[str, Any]]:
+    ensure_portal_access(db, current_user)
     from app.api.v1.parameterization import _compute_category_effective_sla
     from app.db.models import SlaPolicy, SupportGroup, TicketCategory, TicketPriority
 
@@ -244,6 +252,7 @@ def request_catalog_item(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    ensure_portal_access(db, current_user)
     item = db.scalar(select(ServiceCatalogItem).where(ServiceCatalogItem.id == item_id))
     if item is None:
         raise HTTPException(status_code=404, detail="Servicio no encontrado")

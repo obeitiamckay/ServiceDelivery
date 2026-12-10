@@ -44,7 +44,10 @@ def upgrade() -> None:
         ),
     )
 
-    # 2. AD read-only enrichment on users & ad_computers (PC/device + IP + owner)
+    # 2. AD read-only enrichment on users, ad_computers & ad_domains portal access group
+    op.add_column("ad_domains", sa.Column("allowed_access_group_dn", sa.String(length=512), nullable=True))
+    op.add_column("ad_domains", sa.Column("allowed_access_group_name", sa.String(length=200), nullable=True))
+
     op.add_column("users", sa.Column("device_name", sa.String(length=255), nullable=True))
     op.add_column("users", sa.Column("device_ip", sa.String(length=64), nullable=True))
 
@@ -159,6 +162,9 @@ def downgrade() -> None:
 
     op.drop_column("users", "device_ip")
     op.drop_column("users", "device_name")
+
+    op.drop_column("ad_domains", "allowed_access_group_name")
+    op.drop_column("ad_domains", "allowed_access_group_dn")
 
     op.drop_column("ticket_categories", "default_support_group_id")
     op.drop_column("ticket_categories", "default_sla_resolution_minutes")

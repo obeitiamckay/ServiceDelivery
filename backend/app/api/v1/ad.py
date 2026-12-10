@@ -26,6 +26,13 @@ class AdDomainCreate(BaseModel):
     room_ou_dn: str | None = None
     room_attribute: str | None = None
     extra_attributes: list[str] = Field(default_factory=list)
+    allowed_access_group_dn: str | None = None
+    allowed_access_group_name: str | None = None
+
+
+class AdAccessGroupUpdate(BaseModel):
+    allowed_access_group_dn: str | None = None
+    allowed_access_group_name: str | None = None
 
 
 class GroupMappingCreate(BaseModel):
@@ -100,6 +107,8 @@ def list_ad_domains(
             "base_dn": d.base_dn,
             "room_discovery_mode": d.room_discovery_mode,
             "extra_attributes": d.extra_attributes,
+            "allowed_access_group_dn": d.allowed_access_group_dn,
+            "allowed_access_group_name": d.allowed_access_group_name,
             "is_active": d.is_active,
             "last_sync_at": d.last_sync_at.isoformat() if d.last_sync_at else None,
         }
@@ -127,6 +136,49 @@ def create_ad_domain(
     )
     db.commit()
     return {"id": str(domain.id), "domain_name": domain.domain_name}
+
+
+@router.patch("/ad/domains/{domain_id}/access-group")
+def set_ad_domain_access_group(
+    domain_id: uuid.UUID,
+    payload: AdAccessGroupUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("ad.sync")),
+) -> dict[str, Any]:
+    """Sets or clears the AD Security Group required to access the Service Catalog & create tickets."""
+    domain = db.scalar(select(AdDomain).where(AdDomain.id == domain_id))
+    if domain is None:
+        raise HTTPException(status_code=404, detail="Dominio AD no encontrado")
+    before = {
+        "allowed_access_group_dn": domain.allowed_access_group_dn,
+        "allowed_access_group_name": domain.allowed_access_group_name,
+    }
+    domain.allowed_access_group_dn = (payload.allowed_access_group_dn or "").strip() or None
+    domain.allowed_access_group_name = (payload.allowed_access_group_name or "").strip() or None
+    ConfigAuditService(db).record(
+        section="directory",
+        entity_type="ad_domain",
+        entity_id=domain.id,
+        action="update",
+        actor=current_user,
+        before_value=before,
+        after_value={
+            "allowed_access_group_dn": domain.allowed_access_group_dn,
+            "allowed_access_group_name": domain.allowed_access_group_name,
+        },
+        summary=(
+            f"Grupo de acceso al Portal configurado: '{domain.allowed_access_group_name}'"
+            if domain.allowed_access_group_dn
+            else "Restricción de grupo de acceso al Portal removida"
+        ),
+    )
+    db.commit()
+    return {
+        "id": str(domain.id),
+        "domain_name": domain.domain_name,
+        "allowed_access_group_dn": domain.allowed_access_group_dn,
+        "allowed_access_group_name": domain.allowed_access_group_name,
+    }
 
 
 @router.post("/ad/domains/{domain_id}/test")

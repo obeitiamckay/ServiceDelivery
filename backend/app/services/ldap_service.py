@@ -25,6 +25,10 @@ from app.services.rbac_service import RbacService, TechnicianLimitReachedError
 ConnectionFactory = Callable[[AdDomain, str | None, str | None], Connection]
 
 
+class AdAccessDeniedError(PermissionError):
+    """Raised when an AD user authenticates validly but is not in the authorized access security group."""
+
+
 def default_ldap_connection_factory(
     domain: AdDomain, user_dn: str | None = None, password: str | None = None
 ) -> Connection:
@@ -79,6 +83,31 @@ class LdapService:
         finally:
             conn.unbind()
 
+    def _is_member_of_group(
+        self,
+        conn: Connection,
+        domain: AdDomain,
+        user_dn: str,
+        direct_member_of: set[str],
+        target_group_dn: str,
+    ) -> bool:
+        if target_group_dn.lower() in direct_member_of:
+            return True
+        # Check nested AD security group membership via LDAP_MATCHING_RULE_IN_CHAIN (read-only)
+        try:
+            esc_user = escape_filter_chars(user_dn)
+            esc_grp = escape_filter_chars(target_group_dn)
+            conn.search(
+                domain.base_dn,
+                f"(&(distinguishedName={esc_user})(memberOf:1.2.840.113556.1.4.1941:={esc_grp}))",
+                search_scope=SUBTREE,
+                attributes=["distinguishedName"],
+                size_limit=1,
+            )
+            return bool(conn.entries)
+        except Exception:
+            return False
+
     def authenticate_upn(self, upn: str, password: str) -> User | None:
         if not password:
             return None
@@ -91,10 +120,13 @@ class LdapService:
 
         for domain in domains:
             conn = self.connection_factory(domain, None, None)
+            in_allowed_group = True
+            member_of: set[str] = set()
+            matched_mappings: list[AdGroupRoleMapping] = []
             try:
                 conn.search(
                     domain.base_dn,
-                    f"(&(objectClass=user)(userPrincipalName={upn}))",
+                    f"(&(objectClass=user)(userPrincipalName={escape_filter_chars(upn)}))",
                     attributes=[
                         "distinguishedName",
                         "sAMAccountName",
@@ -105,12 +137,30 @@ class LdapService:
                         "ipPhone",
                         "telephoneNumber",
                         "manager",
+                        "memberOf",
                     ],
                 )
                 if not conn.entries:
                     continue
                 entry = conn.entries[0]
                 user_dn = str(entry.entry_dn)
+                member_of = {g.lower() for g in _attr_list(entry, "memberOf")}
+
+                mappings = list(
+                    self.db.scalars(
+                        select(AdGroupRoleMapping).where(
+                            AdGroupRoleMapping.ad_domain_id == domain.id
+                        )
+                    )
+                )
+                for m in mappings:
+                    if self._is_member_of_group(conn, domain, user_dn, member_of, m.group_dn):
+                        matched_mappings.append(m)
+
+                if domain.allowed_access_group_dn:
+                    in_allowed_group = bool(matched_mappings) or self._is_member_of_group(
+                        conn, domain, user_dn, member_of, domain.allowed_access_group_dn
+                    )
             finally:
                 conn.unbind()
 
@@ -123,6 +173,13 @@ class LdapService:
                     continue
             except Exception:
                 continue
+
+            if domain.allowed_access_group_dn and not in_allowed_group:
+                grp_label = domain.allowed_access_group_name or domain.allowed_access_group_dn
+                raise AdAccessDeniedError(
+                    f"Acceso restringido: tu cuenta no pertenece al grupo de seguridad autorizado ({grp_label}) "
+                    "para acceder al catálogo o crear tickets."
+                )
 
             user = self.db.scalar(select(User).where(User.upn == upn.lower()))
             if user is None:
@@ -153,6 +210,27 @@ class LdapService:
                     user.manager_user_id = mgr_user.id
             user.last_login_at = datetime.now(timezone.utc)
             self.db.flush()
+
+            # Sync user's effective roles on login
+            rbac = RbacService(self.db)
+            sys_roles = {r.code: r for r in rbac.seed_system_roles()}
+            if in_allowed_group and "end_user" in sys_roles:
+                rbac.assign_user_role(
+                    user_id=user.id,
+                    role_id=sys_roles["end_user"].id,
+                    catalog_id=None,
+                    assigned_via="ad_sync",
+                )
+            for m in matched_mappings:
+                try:
+                    rbac.assign_user_role(
+                        user_id=user.id,
+                        role_id=m.role_id,
+                        catalog_id=m.catalog_id,
+                        assigned_via="ad_group",
+                    )
+                except TechnicianLimitReachedError:
+                    pass
             return user
         return None
 
@@ -230,18 +308,12 @@ class LdapService:
                 dn_to_user[user_dn.lower()] = user
                 users_synced += 1
 
-                # Default End-User role
-                rbac.assign_user_role(
-                    user_id=user.id,
-                    role_id=end_user_role.id,
-                    catalog_id=None,
-                    assigned_via="ad_sync",
-                )
-
-                # Security Group -> Role mapping
+                # Security Group -> Role mapping + Portal Access Group gate
                 member_of = {g.lower() for g in _attr_list(entry, "memberOf")}
+                matched_any_staff_mapping = False
                 for mapping in mappings:
                     if mapping.group_dn.lower() in member_of:
+                        matched_any_staff_mapping = True
                         try:
                             rbac.assign_user_role(
                                 user_id=user.id,
@@ -252,6 +324,29 @@ class LdapService:
                             roles_assigned += 1
                         except TechnicianLimitReachedError as exc:
                             role_warnings.append(f"{upn}: {exc}")
+
+                # Grant end_user role (portal/catalog/ticket creation) only if allowed_access_group_dn is unset OR user is a member
+                allowed_portal = True
+                if domain.allowed_access_group_dn:
+                    allowed_portal = matched_any_staff_mapping or (
+                        domain.allowed_access_group_dn.lower() in member_of
+                    )
+                if allowed_portal:
+                    rbac.assign_user_role(
+                        user_id=user.id,
+                        role_id=end_user_role.id,
+                        catalog_id=None,
+                        assigned_via="ad_sync",
+                    )
+                else:
+                    # Revoke auto-synced end_user role if user is no longer in authorized access group
+                    self.db.execute(
+                        delete(UserCatalogRole).where(
+                            UserCatalogRole.user_id == user.id,
+                            UserCatalogRole.role_id == end_user_role.id,
+                            UserCatalogRole.assigned_via == "ad_sync",
+                        )
+                    )
 
                 # Room discovery mode 1: resource_mailbox
                 if domain.room_discovery_mode in ("resource_mailbox", "all"):
