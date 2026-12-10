@@ -3,6 +3,7 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -28,6 +29,7 @@ from app.db.models import (
     ScheduledReport,
     ServiceCatalog,
     SupportGroup,
+    SystemSetting,
     Ticket,
     TicketCategory,
     TicketCsatResponse,
@@ -36,7 +38,7 @@ from app.db.models import (
     User,
     UserCatalogRole,
 )
-from app.services.schedule_calculator import count_working_days
+from app.services.schedule_calculator import count_working_days, resolve_date_bounds
 from app.services.ticket_service import compute_sla_flag
 
 
@@ -46,26 +48,43 @@ class AnalyticsService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
+    def _get_catalog_tz_name(
+        self, catalog_id: uuid.UUID, schedule: CatalogSchedule | None = None
+    ) -> str:
+        sched = schedule
+        if sched is None:
+            sched = self.db.scalar(
+                select(CatalogSchedule).where(CatalogSchedule.catalog_id == catalog_id)
+            )
+        if sched and sched.timezone:
+            return sched.timezone
+        sys_settings = self.db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
+        if sys_settings and sys_settings.timezone:
+            return sys_settings.timezone
+        return "America/Panama"
+
     def _query_tickets(
         self,
         catalog_id: uuid.UUID,
         *,
-        date_from: datetime | None = None,
-        date_to: datetime | None = None,
+        date_from: str | datetime | None = None,
+        date_to: str | datetime | None = None,
         assignee_id: uuid.UUID | None = None,
         role_id: uuid.UUID | None = None,
         support_group_id: uuid.UUID | None = None,
         category_id: uuid.UUID | None = None,
         ticket_type: str | None = None,
     ) -> list[Ticket]:
+        tz_name = self._get_catalog_tz_name(catalog_id)
+        dt_from, dt_to = resolve_date_bounds(date_from, date_to, tz_name)
         stmt = select(Ticket).where(
             Ticket.catalog_id == catalog_id,
             Ticket.excluded_from_stats.is_(False),
         )
-        if date_from is not None:
-            stmt = stmt.where(Ticket.created_at >= date_from)
-        if date_to is not None:
-            stmt = stmt.where(Ticket.created_at <= date_to)
+        if dt_from is not None:
+            stmt = stmt.where(Ticket.created_at >= dt_from)
+        if dt_to is not None:
+            stmt = stmt.where(Ticket.created_at <= dt_to)
         if assignee_id is not None:
             stmt = stmt.where(Ticket.assignee_id == assignee_id)
         if support_group_id is not None:
@@ -248,8 +267,8 @@ class AnalyticsService:
         self,
         catalog_id: uuid.UUID,
         *,
-        date_from: datetime | None = None,
-        date_to: datetime | None = None,
+        date_from: str | datetime | None = None,
+        date_to: str | datetime | None = None,
         assignee_id: uuid.UUID | None = None,
         role_id: uuid.UUID | None = None,
         support_group_id: uuid.UUID | None = None,
@@ -257,10 +276,17 @@ class AnalyticsService:
         ticket_type: str | None = None,
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
+        schedule = self.db.scalar(
+            select(CatalogSchedule).where(CatalogSchedule.catalog_id == catalog_id)
+        )
+        tz_name = self._get_catalog_tz_name(catalog_id, schedule)
+        local_tz = ZoneInfo(tz_name)
+        dt_from, dt_to = resolve_date_bounds(date_from, date_to, tz_name)
+
         tickets = self._query_tickets(
             catalog_id,
-            date_from=date_from,
-            date_to=date_to,
+            date_from=dt_from,
+            date_to=dt_to,
             assignee_id=assignee_id,
             role_id=role_id,
             support_group_id=support_group_id,
@@ -268,21 +294,20 @@ class AnalyticsService:
             ticket_type=ticket_type,
         )
         total = len(tickets)
-        schedule = self.db.scalar(
-            select(CatalogSchedule).where(CatalogSchedule.catalog_id == catalog_id)
-        )
         daily_work_hours = float(getattr(schedule, "daily_work_hours", 7.5) or 7.5)
 
-        if date_from is not None and date_to is not None:
-            working_days = count_working_days(date_from, date_to, schedule)
-        elif date_from is not None:
-            working_days = count_working_days(date_from, now, schedule)
-        elif date_to is not None:
+        if dt_from is not None and dt_to is not None:
+            working_days = count_working_days(dt_from, dt_to, schedule, default_timezone=tz_name)
+        elif dt_from is not None:
+            working_days = count_working_days(dt_from, now, schedule, default_timezone=tz_name)
+        elif dt_to is not None:
             working_days = 1
         elif tickets:
             min_created = min(t.created_at for t in tickets)
             max_created = max(t.created_at for t in tickets)
-            working_days = count_working_days(min_created, max_created, schedule)
+            working_days = count_working_days(
+                min_created, max_created, schedule, default_timezone=tz_name
+            )
         else:
             working_days = 1
 
@@ -412,7 +437,10 @@ class AnalyticsService:
             else:
                 resp_ok = False
 
-            day_key = t.created_at.date().isoformat()
+            created_aware = (
+                t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=timezone.utc)
+            )
+            day_key = created_aware.astimezone(local_tz).date().isoformat()
             dc = daily_counts[day_key]
             dc["created"] += 1
             dc["active_seconds"] += active_sec
@@ -1107,7 +1135,72 @@ class AnalyticsService:
         return buf.getvalue()
 
     def run_single_scheduled_report(self, rep: ScheduledReport) -> None:
-        analytics = self.compute_catalog_analytics(rep.catalog_id)
+        from app.db.models import CustomReportTemplate
+        from app.services.custom_reports_service import CustomReportService
+
+        custom_cfg: dict[str, Any] | None = None
+        if rep.custom_template_id is not None:
+            tpl = self.db.scalar(
+                select(CustomReportTemplate).where(CustomReportTemplate.id == rep.custom_template_id)
+            )
+            if tpl is not None:
+                custom_cfg = {
+                    "dimension_1": tpl.dimension_1,
+                    "dimension_2": tpl.dimension_2,
+                    "metrics": tpl.metrics or ["total", "open", "resolved"],
+                    "filters": {**(tpl.filters or {}), **(rep.filters or {})},
+                }
+        elif rep.report_config and isinstance(rep.report_config, dict) and rep.report_config.get("dimension_1"):
+            custom_cfg = {
+                "dimension_1": rep.report_config.get("dimension_1"),
+                "dimension_2": rep.report_config.get("dimension_2"),
+                "metrics": rep.report_config.get("metrics") or ["total", "open", "resolved"],
+                "filters": {**(rep.report_config.get("filters") or {}), **(rep.filters or {})},
+            }
+
+        if custom_cfg is not None:
+            res = CustomReportService(self.db).run_report(
+                rep.catalog_id,
+                dimension_1=custom_cfg["dimension_1"],
+                dimension_2=custom_cfg.get("dimension_2"),
+                metrics=custom_cfg["metrics"],
+                filters=custom_cfg.get("filters") or {},
+            )
+            lines = [
+                f"Reporte a Medida Programado ({rep.export_format.upper()}): {rep.name}",
+                f"Agrupación: {res['dimension_1_label']}"
+                + (f" × {res['dimension_2_label']}" if res.get("dimension_2_label") else ""),
+                f"Base laboral: {res['working_days']} día(s) × {res['daily_work_hours']} h ({res['timezone']})",
+                f"Total tickets analizados: {res['totals'].get('total', 0)}",
+                "",
+                "Resumen de filas (top 20):",
+            ]
+            for row in res["rows"][:20]:
+                grp_lbl = row["dim1_label"] + (f" / {row['dim2_label']}" if row.get("dim2_label") else "")
+                metric_parts = [f"{m['label']}={row['metrics'].get(m['key'], '-')}" for m in res["metric_defs"]]
+                lines.append(f"- {grp_lbl}: " + ", ".join(metric_parts))
+            self.db.add(
+                EmailOutbox(
+                    catalog_id=rep.catalog_id,
+                    to_addresses=rep.recipients,
+                    subject=f"Reporte a Medida ({rep.frequency}): {rep.name}",
+                    body_text="\n".join(lines),
+                    template_code="scheduled_custom_report",
+                )
+            )
+            rep.last_sent_at = datetime.now(timezone.utc)
+            return
+
+        rf = rep.filters or {}
+        analytics = self.compute_catalog_analytics(
+            rep.catalog_id,
+            date_from=rf.get("date_from"),
+            date_to=rf.get("date_to"),
+            assignee_id=uuid.UUID(rf["assignee_id"]) if rf.get("assignee_id") else None,
+            support_group_id=uuid.UUID(rf["support_group_id"]) if rf.get("support_group_id") else None,
+            category_id=uuid.UUID(rf["category_id"]) if rf.get("category_id") else None,
+            ticket_type=rf.get("ticket_type") or None,
+        )
         s = analytics["summary"]
         self.db.add(
             EmailOutbox(

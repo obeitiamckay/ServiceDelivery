@@ -202,7 +202,7 @@ class CatalogSchedule(Base):
         unique=True,
     )
     timezone: Mapped[str] = mapped_column(
-        String(64), nullable=False, default="America/Mexico_City"
+        String(64), nullable=False, default="America/Panama"
     )
     weekly_hours: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     holidays: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
@@ -280,6 +280,14 @@ class TicketCategory(Base):
         String(20), nullable=False, default="incidente"
     )  # 'incidente' | 'solicitud'
     default_priority_code: Mapped[str] = mapped_column(String(64), nullable=False, default="media")
+    default_sla_policy_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sla_policies.id", ondelete="SET NULL"), nullable=True
+    )
+    default_sla_response_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    default_sla_resolution_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    default_support_group_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("support_groups.id", ondelete="SET NULL"), nullable=True
+    )
     script_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -362,6 +370,8 @@ class User(Base):
     department: Mapped[str | None] = mapped_column(String(150), nullable=True)
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
     ip_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    device_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    device_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     distinguished_name: Mapped[str | None] = mapped_column(String(512), nullable=True, index=True)
     manager_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
     manager_user_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -452,6 +462,11 @@ class AdComputer(Base):
     os_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     distinguished_name: Mapped[str] = mapped_column(String(512), unique=True, nullable=False)
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    managed_by_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -468,6 +483,11 @@ class AdRoom(Base):
     source_mode: Mapped[str] = mapped_column(String(32), nullable=False)
     distinguished_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    managed_by_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -517,6 +537,11 @@ class Ticket(Base):
 
     client_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     device_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    requester_department: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    requester_location: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    requester_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    requester_ip_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    requester_manager_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     computer_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("ad_computers.id", ondelete="SET NULL"), nullable=True
     )
@@ -1114,8 +1139,36 @@ class ChangeAssetLink(Base):
     impact_note: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
+class CustomReportTemplate(Base):
+    """Saved custom cross-tab / pivot report configuration per catalog."""
+
+    __tablename__ = "custom_report_templates"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dimension_1: Mapped[str] = mapped_column(String(64), nullable=False, default="department")
+    dimension_2: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metrics: Mapped[list[str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: ["total", "open", "resolved", "sla_resolution_pct", "mttr_hours"],
+    )
+    filters: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class ScheduledReport(Base):
-    """Parameterizable scheduled KPI reports sent automatically by email."""
+    """Parameterizable scheduled KPI or custom reports sent automatically by email."""
 
     __tablename__ = "scheduled_reports"
 
@@ -1132,6 +1185,12 @@ class ScheduledReport(Base):
     )  # 'pdf' | 'xlsx'
     recipients: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     filters: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    custom_template_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("custom_report_templates.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    report_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

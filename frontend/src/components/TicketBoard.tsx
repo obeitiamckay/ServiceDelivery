@@ -109,6 +109,20 @@ interface EscalationLogItem {
   occurred_at: string;
 }
 
+interface RequesterInfo {
+  id: string;
+  display_name: string;
+  upn: string;
+  email: string | null;
+  department: string | null;
+  location: string | null;
+  ip_phone: string | null;
+  manager_name: string | null;
+  device_name: string | null;
+  device_ip: string | null;
+  is_vip?: boolean;
+}
+
 interface TicketItem {
   id: string;
   ticket_number: string;
@@ -120,6 +134,7 @@ interface TicketItem {
   impact?: "alto" | "medio" | "bajo" | null;
   urgency?: "critica" | "moderada" | "nula" | null;
   category_id?: string | null;
+  requester_info?: RequesterInfo | null;
   assignee_id?: string | null;
   assignee_name?: string | null;
   assignment_method?: string | null;
@@ -1813,6 +1828,60 @@ export function TicketBoard({
                 )}
               </div>
             </div>
+
+            {/* Requester AD Profile Card (Bloque 2) */}
+            {selected.requester_info && (
+              <div className="rounded-2xl border border-slate-200 bg-[#FAFAFC] p-3.5 text-xs">
+                <div className="mb-2 flex items-center justify-between">
+                  <p className="font-semibold text-slate-900">
+                    Datos del Solicitante (Directorio AD)
+                  </p>
+                  {selected.requester_info.is_vip && (
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                      Usuario VIP
+                    </span>
+                  )}
+                </div>
+                <div className="grid gap-x-4 gap-y-1.5 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
+                  <div>
+                    <span className="text-slate-400">Nombre: </span>
+                    <strong className="text-slate-800">{selected.requester_info.display_name}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Correo: </span>
+                    <span className="text-slate-700">{selected.requester_info.email || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Departamento: </span>
+                    <span className="text-slate-700">{selected.requester_info.department || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Oficina: </span>
+                    <span className="text-slate-700">{selected.requester_info.location || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Teléfono IP: </span>
+                    <span className="text-slate-700">{selected.requester_info.ip_phone || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Manager: </span>
+                    <span className="text-slate-700">{selected.requester_info.manager_name || "—"}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Equipo / PC: </span>
+                    <span className="font-mono text-slate-700">
+                      {selected.requester_info.device_name || selected.device_name || "—"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">Dirección IP: </span>
+                    <span className="font-mono text-slate-700">
+                      {selected.requester_info.device_ip || selected.client_ip || "—"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Triage */}
             <div className="space-y-2.5 rounded-2xl border border-slate-200 p-3.5 text-xs">

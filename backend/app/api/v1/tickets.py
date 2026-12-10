@@ -132,6 +132,7 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
     schedule = None
     group_name = None
     assignee_name = None
+    requester_info: dict[str, Any] | None = None
     if db is not None:
         sys_settings = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
         if sys_settings:
@@ -151,6 +152,25 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         if ticket.assignee_id is not None:
             usr = db.scalar(select(User).where(User.id == ticket.assignee_id))
             assignee_name = usr.display_name if usr else None
+        req_user = db.scalar(select(User).where(User.id == ticket.requester_id))
+        if req_user is not None:
+            mgr_name = ticket.requester_manager_name
+            if not mgr_name and req_user.manager_user_id is not None:
+                mgr_u = db.scalar(select(User).where(User.id == req_user.manager_user_id))
+                mgr_name = mgr_u.display_name if mgr_u else None
+            requester_info = {
+                "id": str(req_user.id),
+                "display_name": req_user.display_name,
+                "upn": req_user.upn,
+                "email": ticket.requester_email or req_user.email or req_user.upn,
+                "department": ticket.requester_department or req_user.department,
+                "location": ticket.requester_location or req_user.location,
+                "ip_phone": ticket.requester_ip_phone or req_user.ip_phone,
+                "manager_name": mgr_name,
+                "device_name": ticket.device_name or req_user.device_name,
+                "device_ip": ticket.client_ip or req_user.device_ip,
+                "is_vip": bool(req_user.is_vip),
+            }
     return {
         "id": str(ticket.id),
         "catalog_id": str(ticket.catalog_id),
@@ -168,6 +188,7 @@ def _serialize_ticket(ticket: Ticket, db: Session | None = None) -> dict[str, An
         "support_group_name": group_name,
         "support_level": ticket.support_level,
         "requester_id": str(ticket.requester_id),
+        "requester_info": requester_info,
         "assignee_id": str(ticket.assignee_id) if ticket.assignee_id else None,
         "assignee_name": assignee_name,
         "assignment_method": ticket.assignment_method,

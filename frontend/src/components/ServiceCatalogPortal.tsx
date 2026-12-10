@@ -15,6 +15,9 @@ import type { AttachmentPolicy, CurrentUserProfile } from "../App";
 interface CatalogItem {
   id: string;
   category_id?: string | null;
+  category_name?: string | null;
+  parent_category_name?: string | null;
+  default_support_group_name?: string | null;
   ticket_type?: "incidente" | "solicitud";
   script_template?: string | null;
   name: string;
@@ -712,6 +715,25 @@ export function ServiceCatalogPortal({
                     <ShieldCheck className="h-3.5 w-3.5" />
                     Requiere aprobación de Manager
                   </p>
+                )}
+                {(canManage || currentUser?.is_staff) && (
+                  <div className="mt-2.5 flex flex-wrap gap-1 border-t border-slate-100 pt-2 text-[10px]">
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 font-mono font-bold text-slate-700">
+                      {item.ticket_type === "incidente" ? "INC" : "SOL"}
+                    </span>
+                    {item.category_name && (
+                      <span className="rounded-full bg-violet-50 px-2 py-0.5 font-medium text-violet-700">
+                        {item.parent_category_name
+                          ? `${item.parent_category_name} › ${item.category_name}`
+                          : item.category_name}
+                      </span>
+                    )}
+                    {item.default_support_group_name && (
+                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
+                        Cola: {item.default_support_group_name}
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
               <button

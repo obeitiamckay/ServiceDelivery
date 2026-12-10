@@ -58,7 +58,8 @@ class SharepointLinkCreate(BaseModel):
 def list_catalog_items(
     catalog_id: uuid.UUID, db: Session = Depends(get_db)
 ) -> list[dict[str, Any]]:
-    from app.db.models import TicketCategory
+    from app.api.v1.parameterization import _compute_category_effective_sla
+    from app.db.models import SlaPolicy, SupportGroup, TicketCategory, TicketPriority
 
     rows = list(
         db.scalars(
@@ -74,27 +75,66 @@ def list_catalog_items(
         c.id: c
         for c in db.scalars(select(TicketCategory).where(TicketCategory.catalog_id == catalog_id))
     }
-    return [
-        {
-            "id": str(i.id),
-            "category_id": str(i.category_id) if i.category_id else None,
-            "ticket_type": cats[i.category_id].default_ticket_type
-            if i.category_id and i.category_id in cats
-            else "solicitud",
-            "script_template": cats[i.category_id].script_template
-            if i.category_id and i.category_id in cats
-            else None,
-            "name": i.name,
-            "description": i.description,
-            "icon_name": i.icon_name,
-            "requires_approval": i.requires_approval,
-            "default_priority_code": i.default_priority_code,
-            "estimated_sla_label": i.estimated_sla_label,
-            "form_schema": i.form_schema,
-            "approval_config": i.approval_config,
-        }
-        for i in rows
-    ]
+    groups = {
+        g.id: g
+        for g in db.scalars(select(SupportGroup).where(SupportGroup.catalog_id == catalog_id))
+    }
+    policies = list(
+        db.scalars(
+            select(SlaPolicy).where(SlaPolicy.catalog_id == catalog_id, SlaPolicy.is_active.is_(True))
+        )
+    )
+    policies_by_id = {p.id: p for p in policies}
+    default_policy = next((p for p in policies if p.is_default), policies[0] if policies else None)
+    priorities_by_code = {
+        p.code: p
+        for p in db.scalars(select(TicketPriority).where(TicketPriority.catalog_id == catalog_id))
+    }
+
+    out: list[dict[str, Any]] = []
+    for i in rows:
+        cat = cats.get(i.category_id) if i.category_id else None
+        parent_cat = cats.get(cat.parent_id) if (cat and cat.parent_id) else None
+        grp = (
+            groups.get(cat.default_support_group_id)
+            if (cat and cat.default_support_group_id)
+            else None
+        )
+        eff_resp = None
+        eff_res = None
+        eff_pol_name = None
+        if cat is not None:
+            eff_resp, eff_res, eff_pol_name, _ = _compute_category_effective_sla(
+                cat, policies_by_id, default_policy, priorities_by_code
+            )
+        out.append(
+            {
+                "id": str(i.id),
+                "category_id": str(i.category_id) if i.category_id else None,
+                "category_name": cat.name if cat else None,
+                "parent_category_name": parent_cat.name if parent_cat else None,
+                "default_support_group_id": (
+                    str(cat.default_support_group_id)
+                    if (cat and cat.default_support_group_id)
+                    else None
+                ),
+                "default_support_group_name": grp.name if grp else None,
+                "sla_policy_name": eff_pol_name,
+                "sla_response_minutes": eff_resp,
+                "sla_resolution_minutes": eff_res,
+                "ticket_type": cat.default_ticket_type if cat else "solicitud",
+                "script_template": cat.script_template if cat else None,
+                "name": i.name,
+                "description": i.description,
+                "icon_name": i.icon_name,
+                "requires_approval": i.requires_approval,
+                "default_priority_code": cat.default_priority_code if cat else i.default_priority_code,
+                "estimated_sla_label": i.estimated_sla_label,
+                "form_schema": i.form_schema,
+                "approval_config": i.approval_config,
+            }
+        )
+    return out
 
 
 @router.post("/catalogs/{catalog_id}/items", status_code=status.HTTP_201_CREATED)
@@ -212,11 +252,13 @@ def request_catalog_item(
 
     resolved_type = "solicitud"
     resolved_prio = item.default_priority_code
+    resolved_group_id = None
     if item.category_id:
         cat = db.scalar(select(TicketCategory).where(TicketCategory.id == item.category_id))
         if cat is not None:
             resolved_type = cat.default_ticket_type
             resolved_prio = cat.default_priority_code
+            resolved_group_id = cat.default_support_group_id
 
     client_ip = _detect_client_ip(request)
     device_name = _detect_device_name(request, client_ip)
@@ -230,6 +272,7 @@ def request_catalog_item(
         priority_code=resolved_prio,
         category_id=item.category_id,
         service_item_id=item.id,
+        support_group_id=resolved_group_id,
         client_ip=client_ip,
         device_name=device_name,
         custom_fields={"service_item_id": str(item.id), **payload.custom_fields},

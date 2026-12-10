@@ -16,12 +16,14 @@ import {
   Mail,
   Play,
   Server,
+  SlidersHorizontal,
   Star,
   Trash2,
   TrendingUp,
   Users,
   Wrench,
 } from "lucide-react";
+import { CustomReportBuilder } from "./CustomReportBuilder";
 
 interface AnalyticsData {
   summary: {
@@ -210,7 +212,7 @@ interface FilterOption {
   name: string;
 }
 
-type DashboardTab = "operacion" | "equipos" | "modulos" | "programados";
+type DashboardTab = "operacion" | "equipos" | "modulos" | "medida" | "programados";
 type TechSortKey =
   | "display_name"
   | "assigned_total"
@@ -223,7 +225,10 @@ type TechSortKey =
   | "sla_compliance_pct";
 
 function isoDay(d: Date): string {
-  return d.toISOString().slice(0, 10);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 const PRIORITY_LABELS: Record<string, string> = {
@@ -286,8 +291,8 @@ export function AnalyticsDashboard({
 
   const buildQuery = () => {
     const params = new URLSearchParams();
-    if (dateFrom) params.set("date_from", `${dateFrom}T00:00:00Z`);
-    if (dateTo) params.set("date_to", `${dateTo}T23:59:59Z`);
+    if (dateFrom) params.set("date_from", dateFrom);
+    if (dateTo) params.set("date_to", dateTo);
     if (groupId) params.set("support_group_id", groupId);
     if (assigneeId) params.set("assignee_id", assigneeId);
     if (categoryId) params.set("category_id", categoryId);
@@ -671,6 +676,7 @@ export function AnalyticsDashboard({
           { id: "operacion" as const, label: "Operación y SLA", icon: Activity },
           { id: "equipos" as const, label: "Equipos y Agentes", icon: Users },
           { id: "modulos" as const, label: "Problemas, Cambios, KB y CMDB", icon: Layers },
+          { id: "medida" as const, label: "Reportes a Medida", icon: SlidersHorizontal },
           {
             id: "programados" as const,
             label: `Reportes Programados (${scheduledReports.length})`,
@@ -696,6 +702,15 @@ export function AnalyticsDashboard({
           );
         })}
       </div>
+
+      {/* TAB: REPORTES A MEDIDA (Bloque 2) */}
+      {activeTab === "medida" && (
+        <CustomReportBuilder
+          catalogId={catalogId}
+          token={token}
+          onScheduledCreated={loadScheduledReports}
+        />
+      )}
 
       {/* TAB 1: OPERACIÓN Y SLA */}
       {activeTab === "operacion" && (

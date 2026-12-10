@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from datetime import datetime, timezone
+import socket
 from typing import Any
 
 from ldap3 import ALL, SUBTREE, Connection, Server
@@ -94,7 +95,17 @@ class LdapService:
                 conn.search(
                     domain.base_dn,
                     f"(&(objectClass=user)(userPrincipalName={upn}))",
-                    attributes=["distinguishedName", "sAMAccountName", "displayName", "mail"],
+                    attributes=[
+                        "distinguishedName",
+                        "sAMAccountName",
+                        "displayName",
+                        "mail",
+                        "department",
+                        "physicalDeliveryOfficeName",
+                        "ipPhone",
+                        "telephoneNumber",
+                        "manager",
+                    ],
                 )
                 if not conn.entries:
                     continue
@@ -124,6 +135,22 @@ class LdapService:
                     auth_source="ldap",
                 )
                 self.db.add(user)
+            user.email = _attr_str(entry, "mail") or user.email or upn.lower()
+            user.display_name = _attr_str(entry, "displayName") or user.display_name
+            user.department = _attr_str(entry, "department") or user.department
+            user.location = _attr_str(entry, "physicalDeliveryOfficeName") or user.location
+            user.ip_phone = (
+                _attr_str(entry, "ipPhone")
+                or _attr_str(entry, "telephoneNumber")
+                or user.ip_phone
+            )
+            user.distinguished_name = user_dn
+            mgr_dn = _attr_str(entry, "manager")
+            if mgr_dn:
+                user.manager_dn = mgr_dn
+                mgr_user = self.db.scalar(select(User).where(User.distinguished_name == mgr_dn))
+                if mgr_user is not None:
+                    user.manager_user_id = mgr_user.id
             user.last_login_at = datetime.now(timezone.utc)
             self.db.flush()
             return user
@@ -148,6 +175,7 @@ class LdapService:
             "department",
             "physicalDeliveryOfficeName",
             "ipPhone",
+            "telephoneNumber",
             "manager",
             "memberOf",
             "msExchResourceDisplay",
@@ -194,7 +222,7 @@ class LdapService:
                 user.display_name = _attr_str(entry, "displayName") or user.display_name
                 user.department = _attr_str(entry, "department")
                 user.location = _attr_str(entry, "physicalDeliveryOfficeName")
-                user.ip_phone = _attr_str(entry, "ipPhone")
+                user.ip_phone = _attr_str(entry, "ipPhone") or _attr_str(entry, "telephoneNumber")
                 user.distinguished_name = user_dn
                 user.manager_dn = _attr_str(entry, "manager")
                 user.ad_attributes = extra_data
@@ -266,12 +294,21 @@ class LdapService:
                 if u.manager_dn and u.manager_dn.lower() in dn_to_user:
                     u.manager_user_id = dn_to_user[u.manager_dn.lower()].id
 
-            # 2) Sync Computers
+            # 2) Sync Computers (read-only: hostname, OS, location, managedBy -> user PC/IP enrichment)
             conn.search(
                 domain.base_dn,
                 "(objectClass=computer)",
-                attributes=["cn", "dNSHostName", "operatingSystem", "operatingSystemVersion", "location"],
+                attributes=[
+                    "cn",
+                    "dNSHostName",
+                    "operatingSystem",
+                    "operatingSystemVersion",
+                    "location",
+                    "managedBy",
+                    "description",
+                ],
             )
+            users_by_sam = {u.username.lower(): u for u in dn_to_user.values() if u.username}
             for entry in conn.entries:
                 comp_dn = str(entry.entry_dn)
                 comp = self.db.scalar(
@@ -288,6 +325,37 @@ class LdapService:
                 comp.operating_system = _attr_str(entry, "operatingSystem")
                 comp.os_version = _attr_str(entry, "operatingSystemVersion")
                 comp.location = _attr_str(entry, "location")
+                managed_by = _attr_str(entry, "managedBy")
+                comp.managed_by_dn = managed_by
+
+                # Best-effort read-only IP lookup if DNS hostname is present
+                if comp.dns_hostname and not comp.ip_address:
+                    try:
+                        prev_to = socket.getdefaulttimeout()
+                        socket.setdefaulttimeout(0.35)
+                        try:
+                            resolved_ip = socket.gethostbyname(comp.dns_hostname)
+                            if resolved_ip and not resolved_ip.startswith("127."):
+                                comp.ip_address = resolved_ip
+                        finally:
+                            socket.setdefaulttimeout(prev_to)
+                    except OSError:
+                        pass
+
+                owner: User | None = None
+                if managed_by and managed_by.lower() in dn_to_user:
+                    owner = dn_to_user[managed_by.lower()]
+                else:
+                    desc = (_attr_str(entry, "description") or "").strip().lower()
+                    if desc and desc in users_by_sam:
+                        owner = users_by_sam[desc]
+                if owner is not None:
+                    comp.owner_user_id = owner.id
+                    if not owner.device_name:
+                        owner.device_name = comp.cn
+                    if comp.ip_address and not owner.device_ip:
+                        owner.device_ip = comp.ip_address
+
                 comp.synced_at = datetime.now(timezone.utc)
                 computers_synced += 1
 

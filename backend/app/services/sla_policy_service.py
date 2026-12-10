@@ -118,7 +118,11 @@ def apply_sla_policy_to_ticket(
     *,
     preserve_resolution_override: bool = False,
 ) -> SlaPolicy | None:
-    """Resolves and applies the best matching SLA policy onto the ticket."""
+    """Resolves and applies the best matching SLA policy & category SLA overrides onto the ticket."""
+    cat_obj: TicketCategory | None = None
+    if ticket.category_id is not None:
+        cat_obj = db.scalar(select(TicketCategory).where(TicketCategory.id == ticket.category_id))
+
     policy = resolve_sla_policy(
         db,
         ticket.catalog_id,
@@ -127,6 +131,18 @@ def apply_sla_policy_to_ticket(
         service_item_id=ticket.service_item_id,
         ticket_type=ticket.ticket_type,
     )
+    # If category specifies a direct default_sla_policy_id and matched policy is only the fallback default (or none)
+    if cat_obj is not None and cat_obj.default_sla_policy_id is not None:
+        if policy is None or policy.is_default:
+            cat_policy = db.scalar(
+                select(SlaPolicy).where(
+                    SlaPolicy.id == cat_obj.default_sla_policy_id,
+                    SlaPolicy.is_active.is_(True),
+                )
+            )
+            if cat_policy is not None:
+                policy = cat_policy
+
     prio = db.scalar(
         select(TicketPriority).where(
             TicketPriority.catalog_id == ticket.catalog_id,
@@ -155,6 +171,14 @@ def apply_sla_policy_to_ticket(
         ticket.sla_response_target_minutes = prio.response_target_minutes
         if not preserve_resolution_override:
             ticket.sla_target_minutes = prio.resolution_target_minutes
+
+    # Direct per-category/subcategory SLA target overrides (Bloque 2 unified view)
+    if cat_obj is not None:
+        if cat_obj.default_sla_response_minutes:
+            ticket.sla_response_target_minutes = int(cat_obj.default_sla_response_minutes)
+        if not preserve_resolution_override and cat_obj.default_sla_resolution_minutes:
+            ticket.sla_target_minutes = int(cat_obj.default_sla_resolution_minutes)
+
     return policy
 
 

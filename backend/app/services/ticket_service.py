@@ -400,6 +400,68 @@ class TicketService:
         )
         initial_status_code = initial_status.code if initial_status else "nuevo"
 
+        # Inherit default support group from category/subcategory when not explicitly provided
+        resolved_group_id = support_group_id
+        if resolved_group_id is None and category_id is not None:
+            from app.db.models import TicketCategory
+
+            cat_obj = self.db.scalar(select(TicketCategory).where(TicketCategory.id == category_id))
+            if cat_obj is not None and cat_obj.default_support_group_id is not None:
+                resolved_group_id = cat_obj.default_support_group_id
+
+        # Enrich requester AD profile & device/IP (read-only)
+        from app.db.models import AdComputer, CmdbAsset
+
+        manager_name: str | None = None
+        if requester.manager_user_id is not None:
+            mgr = self.db.scalar(select(User).where(User.id == requester.manager_user_id))
+            if mgr is not None:
+                manager_name = mgr.display_name
+
+        matched_computer: AdComputer | None = self.db.scalar(
+            select(AdComputer).where(AdComputer.owner_user_id == requester.id).limit(1)
+        )
+        if matched_computer is None and requester.device_name:
+            matched_computer = self.db.scalar(
+                select(AdComputer).where(AdComputer.cn == requester.device_name).limit(1)
+            )
+        owned_asset: CmdbAsset | None = self.db.scalar(
+            select(CmdbAsset)
+            .where(CmdbAsset.owner_user_id == requester.id, CmdbAsset.status == "activo")
+            .limit(1)
+        )
+
+        is_generic_dev = (
+            not device_name
+            or device_name.startswith("PC-127.")
+            or device_name.startswith("PC-::1")
+            or device_name.startswith("PC-10.")
+            or device_name.startswith("PC-192.")
+            or device_name.startswith("PC-172.")
+        )
+        effective_device = device_name
+        if is_generic_dev:
+            effective_device = (
+                requester.device_name
+                or (matched_computer.cn if matched_computer else None)
+                or (owned_asset.name if owned_asset else None)
+                or device_name
+            )
+        is_loopback_ip = not client_ip or client_ip in ("127.0.0.1", "::1", "localhost")
+        effective_ip = client_ip
+        if is_loopback_ip:
+            effective_ip = (
+                requester.device_ip
+                or (matched_computer.ip_address if matched_computer else None)
+                or client_ip
+            )
+
+        # Backfill user profile with real observed non-loopback device/IP if empty
+        if effective_device and not requester.device_name and not effective_device.startswith("PC-127."):
+            requester.device_name = effective_device
+        if effective_ip and not requester.device_ip and effective_ip not in ("127.0.0.1", "::1", "localhost"):
+            requester.device_ip = effective_ip
+
         ticket = Ticket(
             catalog_id=catalog_id,
             ticket_number=number,
@@ -410,11 +472,17 @@ class TicketService:
             priority_code=priority_code,
             category_id=category_id,
             service_item_id=service_item_id,
-            support_group_id=support_group_id,
+            support_group_id=resolved_group_id,
             requester_id=requester.id,
             approver_id=requester.manager_user_id,
-            client_ip=client_ip,
-            device_name=device_name,
+            client_ip=effective_ip,
+            device_name=effective_device,
+            computer_id=matched_computer.id if matched_computer else None,
+            requester_department=requester.department,
+            requester_location=requester.location,
+            requester_email=requester.email or requester.upn,
+            requester_ip_phone=requester.ip_phone,
+            requester_manager_name=manager_name,
             custom_fields=custom_fields or {},
             sla_target_minutes=sla_minutes,
             sla_response_target_minutes=resp_minutes,
