@@ -483,11 +483,6 @@ class AdRoom(Base):
     source_mode: Mapped[str] = mapped_column(String(32), nullable=False)
     distinguished_name: Mapped[str | None] = mapped_column(String(512), nullable=True)
     location: Mapped[str | None] = mapped_column(String(200), nullable=True)
-    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    managed_by_dn: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    owner_user_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
     synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
