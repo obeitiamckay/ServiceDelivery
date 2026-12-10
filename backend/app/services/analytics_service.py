@@ -589,10 +589,10 @@ class AnalyticsService:
         )
         csat_scale_max = csat_cfg.scale_max if csat_cfg else 5
         csat_stmt = select(TicketCsatResponse).where(TicketCsatResponse.catalog_id == catalog_id)
-        if date_from is not None:
-            csat_stmt = csat_stmt.where(TicketCsatResponse.submitted_at >= date_from)
-        if date_to is not None:
-            csat_stmt = csat_stmt.where(TicketCsatResponse.submitted_at <= date_to)
+        if dt_from is not None:
+            csat_stmt = csat_stmt.where(TicketCsatResponse.submitted_at >= dt_from)
+        if dt_to is not None:
+            csat_stmt = csat_stmt.where(TicketCsatResponse.submitted_at <= dt_to)
         if assignee_id is not None:
             csat_stmt = csat_stmt.where(TicketCsatResponse.assignee_id == assignee_id)
         csat_rows = list(self.db.scalars(csat_stmt))
@@ -608,10 +608,10 @@ class AnalyticsService:
                 csat_by_tech[cr.assignee_id].append(cr.score)
 
         wl_stmt = select(TicketWorklog).where(TicketWorklog.catalog_id == catalog_id)
-        if date_from is not None:
-            wl_stmt = wl_stmt.where(TicketWorklog.worked_at >= date_from)
-        if date_to is not None:
-            wl_stmt = wl_stmt.where(TicketWorklog.worked_at <= date_to)
+        if dt_from is not None:
+            wl_stmt = wl_stmt.where(TicketWorklog.worked_at >= dt_from)
+        if dt_to is not None:
+            wl_stmt = wl_stmt.where(TicketWorklog.worked_at <= dt_to)
         if assignee_id is not None:
             wl_stmt = wl_stmt.where(TicketWorklog.agent_id == assignee_id)
         wl_by_tech: dict[uuid.UUID, int] = defaultdict(int)
