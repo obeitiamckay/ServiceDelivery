@@ -234,6 +234,181 @@ class LdapService:
             return user
         return None
 
+    def sync_and_authorize_sso_user(
+        self,
+        *,
+        upn: str,
+        display_name: str | None = None,
+        email: str | None = None,
+    ) -> User:
+        """Authorizes an SSO-authenticated user against active AD domains (read-only) and syncs attributes & roles."""
+        clean_upn = upn.strip().lower()
+        clean_email = (email or clean_upn).strip().lower()
+        domains = list(
+            self.db.scalars(select(AdDomain).where(AdDomain.is_active.is_(True)))
+        )
+        suffix = clean_upn.split("@")[-1] if "@" in clean_upn else ""
+        domains.sort(key=lambda d: 0 if d.domain_name.lower() == suffix else 1)
+
+        rbac = RbacService(self.db)
+        sys_roles = {r.code: r for r in rbac.seed_system_roles()}
+
+        ad_found = False
+        ad_reachable_domain: AdDomain | None = None
+        for domain in domains:
+            try:
+                conn = self.connection_factory(domain, None, None)
+            except Exception:
+                continue
+            ad_reachable_domain = domain
+            in_allowed_group = True
+            matched_mappings: list[AdGroupRoleMapping] = []
+            entry = None
+            user_dn = None
+            try:
+                esc_upn = escape_filter_chars(clean_upn)
+                esc_email = escape_filter_chars(clean_email)
+                sam_guess = escape_filter_chars(clean_upn.split("@")[0])
+                conn.search(
+                    domain.base_dn,
+                    f"(&(objectClass=user)(|(userPrincipalName={esc_upn})(mail={esc_email})(sAMAccountName={sam_guess})))",
+                    attributes=[
+                        "distinguishedName",
+                        "sAMAccountName",
+                        "userPrincipalName",
+                        "displayName",
+                        "mail",
+                        "department",
+                        "physicalDeliveryOfficeName",
+                        "ipPhone",
+                        "telephoneNumber",
+                        "manager",
+                        "memberOf",
+                    ],
+                )
+                if not conn.entries:
+                    continue
+                ad_found = True
+                entry = conn.entries[0]
+                user_dn = str(entry.entry_dn)
+                member_of = {g.lower() for g in _attr_list(entry, "memberOf")}
+
+                mappings = list(
+                    self.db.scalars(
+                        select(AdGroupRoleMapping).where(
+                            AdGroupRoleMapping.ad_domain_id == domain.id
+                        )
+                    )
+                )
+                for m in mappings:
+                    if self._is_member_of_group(conn, domain, user_dn, member_of, m.group_dn):
+                        matched_mappings.append(m)
+
+                if domain.allowed_access_group_dn:
+                    in_allowed_group = bool(matched_mappings) or self._is_member_of_group(
+                        conn, domain, user_dn, member_of, domain.allowed_access_group_dn
+                    )
+            finally:
+                conn.unbind()
+
+            if domain.allowed_access_group_dn and not in_allowed_group:
+                grp_label = domain.allowed_access_group_name or domain.allowed_access_group_dn
+                raise AdAccessDeniedError(
+                    f"Acceso restringido: tu cuenta ({clean_upn}) no pertenece al grupo de seguridad autorizado "
+                    f"({grp_label}) para acceder al catálogo o crear tickets."
+                )
+
+            resolved_upn = (_attr_str(entry, "userPrincipalName") or clean_upn).strip().lower()
+            user = self.db.scalar(
+                select(User).where(
+                    or_(User.upn == clean_upn, User.upn == resolved_upn, User.email == clean_email)
+                )
+            )
+            if user is None:
+                user = User(
+                    username=_attr_str(entry, "sAMAccountName") or clean_upn.split("@")[0],
+                    upn=clean_upn,
+                    email=_attr_str(entry, "mail") or clean_email,
+                    display_name=_attr_str(entry, "displayName") or display_name or clean_upn,
+                    distinguished_name=user_dn,
+                    auth_source="sso",
+                )
+                self.db.add(user)
+            user.email = _attr_str(entry, "mail") or user.email or clean_email
+            user.display_name = _attr_str(entry, "displayName") or display_name or user.display_name
+            user.department = _attr_str(entry, "department") or user.department
+            user.location = _attr_str(entry, "physicalDeliveryOfficeName") or user.location
+            user.ip_phone = (
+                _attr_str(entry, "ipPhone")
+                or _attr_str(entry, "telephoneNumber")
+                or user.ip_phone
+            )
+            user.distinguished_name = user_dn
+            mgr_dn = _attr_str(entry, "manager")
+            if mgr_dn:
+                user.manager_dn = mgr_dn
+                mgr_user = self.db.scalar(select(User).where(User.distinguished_name == mgr_dn))
+                if mgr_user is not None:
+                    user.manager_user_id = mgr_user.id
+            user.last_login_at = datetime.now(timezone.utc)
+            self.db.flush()
+
+            if in_allowed_group and "end_user" in sys_roles:
+                rbac.assign_user_role(
+                    user_id=user.id,
+                    role_id=sys_roles["end_user"].id,
+                    catalog_id=None,
+                    assigned_via="sso_ad_sync",
+                )
+            for m in matched_mappings:
+                try:
+                    rbac.assign_user_role(
+                        user_id=user.id,
+                        role_id=m.role_id,
+                        catalog_id=m.catalog_id,
+                        assigned_via="ad_group",
+                    )
+                except TechnicianLimitReachedError:
+                    pass
+            return user
+
+        # If an active AD domain enforces an access group and user wasn't found in AD, deny access
+        if ad_reachable_domain is not None and not ad_found and ad_reachable_domain.allowed_access_group_dn:
+            grp_label = (
+                ad_reachable_domain.allowed_access_group_name
+                or ad_reachable_domain.allowed_access_group_dn
+            )
+            raise AdAccessDeniedError(
+                f"Acceso restringido: tu cuenta ({clean_upn}) no se encontró en Active Directory "
+                f"ni en el grupo autorizado ({grp_label})."
+            )
+
+        # Fallback when no AD domain is configured (pure Entra ID / local test environment)
+        user = self.db.scalar(
+            select(User).where(or_(User.upn == clean_upn, User.email == clean_email))
+        )
+        if user is None:
+            user = User(
+                username=clean_upn.split("@")[0],
+                upn=clean_upn,
+                email=clean_email,
+                display_name=(display_name or clean_upn).strip(),
+                auth_source="sso",
+                is_active=True,
+            )
+            self.db.add(user)
+            self.db.flush()
+            if "end_user" in sys_roles:
+                rbac.assign_user_role(
+                    user_id=user.id,
+                    role_id=sys_roles["end_user"].id,
+                    catalog_id=None,
+                    assigned_via="sso",
+                )
+        user.last_login_at = datetime.now(timezone.utc)
+        self.db.flush()
+        return user
+
     def sync_domain(self, domain: AdDomain) -> dict[str, Any]:
         conn = self.connection_factory(domain, None, None)
         rbac = RbacService(self.db)

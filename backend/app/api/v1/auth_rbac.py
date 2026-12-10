@@ -2,7 +2,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -29,6 +32,15 @@ from app.services.rbac_service import (
     ALL_PERMISSIONS,
     RbacService,
     TechnicianLimitReachedError,
+)
+from app.services.sso_service import (
+    build_entra_authorize_url,
+    create_sso_exchange_code,
+    exchange_entra_code_for_claims,
+    get_system_sso_config,
+    public_sso_summary,
+    verify_sso_exchange_code,
+    verify_sso_state_token,
 )
 
 router = APIRouter()
@@ -60,9 +72,163 @@ class RoleAssignRequest(BaseModel):
 
 
 @router.get("/auth/status")
-def auth_status(db: Session = Depends(get_db)) -> dict[str, bool]:
+def auth_status(db: Session = Depends(get_db)) -> dict[str, Any]:
     existing_count = db.scalar(select(func.count()).select_from(User)) or 0
-    return {"has_users": existing_count > 0}
+    return {
+        "has_users": existing_count > 0,
+        "sso": public_sso_summary(db),
+    }
+
+
+class SsoExchangeRequest(BaseModel):
+    code: str = Field(min_length=10, max_length=2048)
+
+
+@router.get("/auth/sso/entra/login")
+def entra_sso_login(
+    next_path: str = Query(default="/"),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    cfg, base_url = get_system_sso_config(db)
+    tenant_id = str(cfg.get("tenant_id") or "").strip()
+    client_id = str(cfg.get("client_id") or "").strip()
+    client_secret = str(cfg.get("client_secret") or "").strip()
+    if not cfg.get("enabled") or not tenant_id or not client_id or not client_secret:
+        err = quote("SSO con Microsoft Entra ID no está habilitado o configurado.")
+        return RedirectResponse(url=f"{base_url}/?sso_error={err}", status_code=302)
+
+    redirect_uri = f"{base_url}/api/v1/auth/sso/entra/callback"
+    auth_url, _ = build_entra_authorize_url(
+        tenant_id=tenant_id,
+        client_id=client_id,
+        redirect_uri=redirect_uri,
+        next_path=next_path,
+    )
+    return RedirectResponse(url=auth_url, status_code=302)
+
+
+@router.get("/auth/sso/entra/callback")
+def entra_sso_callback(
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+    error_description: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> RedirectResponse:
+    cfg, base_url = get_system_sso_config(db)
+    if error:
+        msg = (error_description or error)[:220]
+        return RedirectResponse(
+            url=f"{base_url}/?sso_error={quote(f'Microsoft Entra ID: {msg}')}", status_code=302
+        )
+    if not code or not state:
+        return RedirectResponse(
+            url=f"{base_url}/?sso_error={quote('Respuesta SSO incompleta de Microsoft Entra ID.')}",
+            status_code=302,
+        )
+
+    try:
+        state_data = verify_sso_state_token(state)
+    except Exception:
+        return RedirectResponse(
+            url=f"{base_url}/?sso_error={quote('La solicitud de inicio de sesión SSO expiró. Intenta nuevamente.')}",
+            status_code=302,
+        )
+
+    tenant_id = str(cfg.get("tenant_id") or "").strip()
+    client_id = str(cfg.get("client_id") or "").strip()
+    client_secret = str(cfg.get("client_secret") or "").strip()
+    redirect_uri = f"{base_url}/api/v1/auth/sso/entra/callback"
+
+    try:
+        claims = exchange_entra_code_for_claims(
+            tenant_id=tenant_id,
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uri=redirect_uri,
+            code=code,
+            expected_nonce=state_data.get("nonce"),
+        )
+    except Exception as exc:
+        return RedirectResponse(
+            url=f"{base_url}/?sso_error={quote(str(exc)[:240])}", status_code=302
+        )
+
+    upn = str(
+        claims.get("preferred_username") or claims.get("upn") or claims.get("email") or ""
+    ).strip().lower()
+    email_addr = str(claims.get("email") or upn).strip().lower()
+    display_name = str(claims.get("name") or upn).strip()
+    if not upn:
+        return RedirectResponse(
+            url=f"{base_url}/?sso_error={quote('Microsoft Entra ID no devolvió el correo o UPN del usuario.')}",
+            status_code=302,
+        )
+
+    try:
+        user = LdapService(db).sync_and_authorize_sso_user(
+            upn=upn, display_name=display_name, email=email_addr
+        )
+    except AdAccessDeniedError as exc:
+        db.rollback()
+        return RedirectResponse(
+            url=f"{base_url}/?sso_error={quote(str(exc)[:260])}", status_code=302
+        )
+
+    db.add(
+        LifecycleAuditEvent(
+            entity_type="user",
+            entity_id=str(user.id),
+            event_type="auth.sso_login",
+            actor_id=str(user.id),
+            actor_name=user.display_name,
+            new_state={"provider": "entra_id", "upn": user.upn},
+        )
+    )
+    db.commit()
+
+    me = _serialize_me(db, user)
+    landing_view = (
+        "dashboard"
+        if me["is_staff"]
+        else str(cfg.get("end_user_landing") or "catalog")
+    )
+    exchange_code = create_sso_exchange_code(
+        user_id=user.id, upn=user.upn, landing_view=landing_view
+    )
+    return RedirectResponse(
+        url=f"{base_url}/?sso_code={quote(exchange_code)}", status_code=302
+    )
+
+
+@router.post("/auth/sso/exchange")
+def entra_sso_exchange(
+    payload: SsoExchangeRequest,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    try:
+        data = verify_sso_exchange_code(payload.code)
+        user_id = uuid.UUID(data["sub"])
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Código SSO inválido o expirado",
+        ) from exc
+
+    user = db.scalar(select(User).where(User.id == user_id, User.is_active.is_(True)))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuario no encontrado o inactivo",
+        )
+    token = create_access_token(user_id=user.id, upn=user.upn)
+    me = _serialize_me(db, user)
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": me,
+        "landing_view": data.get("landing_view") or ("dashboard" if me["is_staff"] else "catalog"),
+    }
 
 
 @router.post("/auth/bootstrap-admin", status_code=status.HTTP_201_CREATED)

@@ -1,6 +1,33 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Network, Plus, RefreshCw, Search, Shield, Trash2 } from "lucide-react";
+import {
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Network,
+  Plug,
+  Plus,
+  RefreshCw,
+  Search,
+  Shield,
+  Trash2,
+} from "lucide-react";
 import { apiFetch } from "../../lib/api";
+
+interface SsoAdminConfig {
+  enabled: boolean;
+  provider: "entra_id";
+  tenant_id: string;
+  client_id: string;
+  has_client_secret: boolean;
+  auto_redirect: boolean;
+  end_user_landing: "catalog" | "portal";
+  allow_local_fallback: boolean;
+  button_label: string;
+  redirect_uri: string;
+  can_reuse_m365_mail_credentials: boolean;
+  m365_mail_tenant_id?: string | null;
+  m365_mail_client_id?: string | null;
+}
 
 interface AdDomainItem {
   id: string;
@@ -66,16 +93,42 @@ export function DirectoryConfigEditor({ token, onChanged }: DirectoryConfigEdito
   const [selectedGroup, setSelectedGroup] = useState<AdSecurityGroup | null>(null);
   const [selectedRoleId, setSelectedRoleId] = useState("");
 
+  // Microsoft Entra ID SSO state
+  const [ssoCfg, setSsoCfg] = useState<SsoAdminConfig | null>(null);
+  const [ssoEnabled, setSsoEnabled] = useState(false);
+  const [ssoAutoRedirect, setSsoAutoRedirect] = useState(false);
+  const [ssoLanding, setSsoLanding] = useState<"catalog" | "portal">("catalog");
+  const [ssoAllowLocal, setSsoAllowLocal] = useState(true);
+  const [ssoTenantId, setSsoTenantId] = useState("");
+  const [ssoClientId, setSsoClientId] = useState("");
+  const [ssoClientSecret, setSsoClientSecret] = useState("");
+  const [ssoReuseMail, setSsoReuseMail] = useState(false);
+  const [ssoButtonLabel, setSsoButtonLabel] = useState("Entrar con Microsoft 365 (SSO)");
+  const [ssoTesting, setSsoTesting] = useState(false);
+  const [ssoSaving, setSsoSaving] = useState(false);
+  const [ssoTestRes, setSsoTestRes] = useState<{ ok: boolean; message?: string; error?: string } | null>(null);
+
   const loadAll = async () => {
     try {
-      const [domRows, roleRows, mapRows] = await Promise.all([
+      const [domRows, roleRows, mapRows, ssoData] = await Promise.all([
         apiFetch<AdDomainItem[]>("/api/v1/ad/domains", token).catch(() => []),
         apiFetch<RoleOption[]>("/api/v1/rbac/roles", token).catch(() => []),
         apiFetch<GroupRoleMapping[]>("/api/v1/ad/group-mappings", token).catch(() => []),
+        apiFetch<SsoAdminConfig>("/api/v1/auth/sso/config", token).catch(() => null),
       ]);
       setDomains(domRows);
       setRoles(roleRows);
       setMappings(mapRows);
+      if (ssoData) {
+        setSsoCfg(ssoData);
+        setSsoEnabled(Boolean(ssoData.enabled));
+        setSsoAutoRedirect(Boolean(ssoData.auto_redirect));
+        setSsoLanding(ssoData.end_user_landing || "catalog");
+        setSsoAllowLocal(ssoData.allow_local_fallback !== false);
+        setSsoTenantId(ssoData.tenant_id || ssoData.m365_mail_tenant_id || "");
+        setSsoClientId(ssoData.client_id || ssoData.m365_mail_client_id || "");
+        setSsoButtonLabel(ssoData.button_label || "Entrar con Microsoft 365 (SSO)");
+      }
       if (domRows.length > 0 && !mapDomainId) setMapDomainId(domRows[0].id);
       if (roleRows.length > 0 && !selectedRoleId) {
         const tech = roleRows.find((r) => r.code === "technician") || roleRows[0];
@@ -250,12 +303,73 @@ export function DirectoryConfigEditor({ token, onChanged }: DirectoryConfigEdito
     }
   };
 
+  const handleTestSso = async () => {
+    setSsoTesting(true);
+    setSsoTestRes(null);
+    setError(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; message?: string; error?: string }>(
+        "/api/v1/auth/sso/test",
+        token,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            tenant_id: ssoTenantId.trim() || null,
+            client_id: ssoClientId.trim() || null,
+            client_secret: ssoClientSecret.trim() || null,
+            reuse_m365_mail_credentials: ssoReuseMail,
+          }),
+        }
+      );
+      setSsoTestRes(res);
+    } catch (e) {
+      setSsoTestRes({
+        ok: false,
+        error: e instanceof Error ? e.message : "Error probando SSO Entra ID",
+      });
+    } finally {
+      setSsoTesting(false);
+    }
+  };
+
+  const handleSaveSso = async () => {
+    setSsoSaving(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const updated = await apiFetch<SsoAdminConfig>("/api/v1/auth/sso/config", token, {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: ssoEnabled,
+          provider: "entra_id",
+          tenant_id: ssoTenantId.trim(),
+          client_id: ssoClientId.trim(),
+          client_secret: ssoClientSecret.trim(),
+          reuse_m365_mail_credentials: ssoReuseMail,
+          auto_redirect: ssoAutoRedirect,
+          end_user_landing: ssoLanding,
+          allow_local_fallback: ssoAllowLocal,
+          button_label: ssoButtonLabel.trim() || "Entrar con Microsoft 365 (SSO)",
+        }),
+      });
+      setSsoCfg(updated);
+      setSsoClientSecret("");
+      setSsoReuseMail(false);
+      setMsg("Configuración de SSO Microsoft Entra ID guardada correctamente.");
+      onChanged?.();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error guardando SSO Entra ID");
+    } finally {
+      setSsoSaving(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-2">
         <Network className="h-5 w-5 text-violet-600" />
         <h3 className="text-base font-semibold text-slate-900">
-          Integración con Active Directory / LDAP (Solo Lectura)
+          Integración con Active Directory / LDAP y SSO Microsoft Entra ID
         </h3>
       </div>
       <p className="text-xs text-slate-500">
@@ -279,6 +393,157 @@ export function DirectoryConfigEditor({ token, onChanged }: DirectoryConfigEdito
           <CheckCircle2 className="h-4 w-4" /> {msg}
         </div>
       )}
+
+      {/* Microsoft Entra ID SSO (OpenID Connect) */}
+      <div className="rounded-2xl border border-violet-200 bg-violet-50/30 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <KeyRound className="h-4 w-4 text-violet-700" />
+            <h4 className="text-xs font-semibold text-violet-950">
+              Inicio de Sesión Único (SSO · Microsoft Entra ID / Edge sin contraseña)
+            </h4>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-violet-900">
+            <input
+              type="checkbox"
+              checked={ssoEnabled}
+              onChange={(e) => setSsoEnabled(e.target.checked)}
+            />
+            Habilitar SSO Entra ID
+          </label>
+        </div>
+
+        <p className="text-[11px] text-slate-600">
+          Permite que los usuarios con sesión corporativa en Edge/Windows ingresen sin escribir
+          contraseña y caigan directo en el <strong>Catálogo de Servicios</strong>. Valida
+          automáticamente la pertenencia al grupo de seguridad AD (ej.{" "}
+          <code className="font-mono">SG.ServiceDesk</code>).
+        </p>
+
+        {ssoCfg?.redirect_uri && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-violet-200 bg-white px-3 py-2 text-[11px]">
+            <div>
+              <span className="font-semibold text-slate-600">Redirect URI (Web) en Entra ID: </span>
+              <code className="font-mono text-violet-800">{ssoCfg.redirect_uri}</code>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(ssoCfg.redirect_uri);
+                setMsg("Redirect URI copiada al portapapeles.");
+              }}
+              className="flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 px-2.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Copy className="h-3 w-3" /> Copiar
+            </button>
+          </div>
+        )}
+
+        {ssoCfg?.can_reuse_m365_mail_credentials && (
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900">
+            <input
+              type="checkbox"
+              checked={ssoReuseMail}
+              onChange={(e) => {
+                setSsoReuseMail(e.target.checked);
+                if (e.target.checked) {
+                  setSsoTenantId(ssoCfg.m365_mail_tenant_id || ssoTenantId);
+                  setSsoClientId(ssoCfg.m365_mail_client_id || ssoClientId);
+                }
+              }}
+            />
+            Reutilizar automáticamente Tenant ID, Client ID y Client Secret del canal Correo Microsoft 365
+          </label>
+        )}
+
+        <div className="grid gap-2.5 md:grid-cols-3">
+          <input
+            value={ssoTenantId}
+            onChange={(e) => setSsoTenantId(e.target.value)}
+            disabled={ssoReuseMail}
+            placeholder="Tenant ID (Directory ID)"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs disabled:bg-slate-100"
+          />
+          <input
+            value={ssoClientId}
+            onChange={(e) => setSsoClientId(e.target.value)}
+            disabled={ssoReuseMail}
+            placeholder="Client ID (Application ID)"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs disabled:bg-slate-100"
+          />
+          <input
+            type="password"
+            value={ssoClientSecret}
+            onChange={(e) => setSsoClientSecret(e.target.value)}
+            disabled={ssoReuseMail}
+            placeholder={
+              ssoCfg?.has_client_secret
+                ? "Client Secret guardado (dejar vacío)"
+                : "Client Secret (Value)"
+            }
+            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs disabled:bg-slate-100"
+          />
+        </div>
+
+        <div className="grid gap-2.5 md:grid-cols-3">
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={ssoAutoRedirect}
+              onChange={(e) => setSsoAutoRedirect(e.target.checked)}
+            />
+            Auto-redirigir sin pantalla de login
+          </label>
+          <select
+            value={ssoLanding}
+            onChange={(e) => setSsoLanding(e.target.value as "catalog" | "portal")}
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
+          >
+            <option value="catalog">Usuario final entra a: Catálogo de Servicios</option>
+            <option value="portal">Usuario final entra a: Portal (Mis Tickets)</option>
+          </select>
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={ssoAllowLocal}
+              onChange={(e) => setSsoAllowLocal(e.target.checked)}
+            />
+            Permitir respaldo usuario/clave (?local=1)
+          </label>
+        </div>
+
+        {ssoTestRes && (
+          <div
+            className={`rounded-xl border px-3 py-2 text-xs ${
+              ssoTestRes.ok
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-amber-200 bg-amber-50 text-amber-900"
+            }`}
+          >
+            {ssoTestRes.ok ? `OK — ${ssoTestRes.message}` : `Error — ${ssoTestRes.error}`}
+          </div>
+        )}
+
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            disabled={ssoTesting}
+            onClick={handleTestSso}
+            className="flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Plug className="h-3.5 w-3.5 text-violet-600" />
+            {ssoTesting ? "Probando..." : "Probar Entra ID"}
+          </button>
+          <button
+            type="button"
+            disabled={ssoSaving}
+            onClick={handleSaveSso}
+            className="cursor-pointer rounded-full bg-slate-900 px-5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+          >
+            {ssoSaving ? "Guardando..." : "Guardar SSO"}
+          </button>
+        </div>
+      </div>
 
       {/* Register AD domain */}
       <div className="rounded-2xl border border-slate-200 p-4">

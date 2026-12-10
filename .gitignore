@@ -22,6 +22,8 @@ frontend/dist/
 .env
 .env.local
 *.local
+*autoconfig*.json
+servicedelivery-autoconfig*.json
 
 # IDE
 .vscode/

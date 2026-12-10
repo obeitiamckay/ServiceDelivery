@@ -2168,3 +2168,140 @@ def test_assignment_rules(
         department=payload.department,
         is_vip=payload.is_vip,
     )
+
+
+# ---------------------------------------------------------------------------
+# Microsoft Entra ID SSO (OpenID Connect) Admin Configuration
+# ---------------------------------------------------------------------------
+
+
+class SsoConfigUpdateRequest(BaseModel):
+    enabled: bool = False
+    provider: Literal["entra_id"] = "entra_id"
+    tenant_id: str = ""
+    client_id: str = ""
+    client_secret: str = ""
+    reuse_m365_mail_credentials: bool = False
+    auto_redirect: bool = False
+    end_user_landing: Literal["catalog", "portal"] = "catalog"
+    allow_local_fallback: bool = True
+    button_label: str = Field(default="Entrar con Microsoft 365 (SSO)", max_length=120)
+
+
+class SsoConfigTestRequest(BaseModel):
+    tenant_id: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = None
+    reuse_m365_mail_credentials: bool = False
+
+
+@router.get("/auth/sso/config")
+def get_sso_config_admin(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    from app.services.sso_service import admin_sso_summary
+
+    return admin_sso_summary(db)
+
+
+@router.put("/auth/sso/config")
+def update_sso_config_admin(
+    payload: SsoConfigUpdateRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    from app.db.models import SystemSetting
+    from app.services.sso_service import admin_sso_summary, get_system_sso_config
+
+    sys_cfg = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
+    if sys_cfg is None:
+        sys_cfg = SystemSetting(id=1)
+        db.add(sys_cfg)
+        db.flush()
+
+    prev_cfg, _ = get_system_sso_config(db)
+    tenant_id = payload.tenant_id.strip()
+    client_id = payload.client_id.strip()
+    client_secret = payload.client_secret.strip()
+
+    if payload.reuse_m365_mail_credentials:
+        m365_ch = db.scalar(
+            select(EmailChannel).where(
+                EmailChannel.oauth_tenant_id.is_not(None),
+                EmailChannel.oauth_client_id.is_not(None),
+                EmailChannel.oauth_client_secret.is_not(None),
+            )
+        )
+        if m365_ch is None:
+            raise HTTPException(
+                status_code=422,
+                detail="No existe un canal de correo Microsoft 365 con credenciales OAuth2 guardadas.",
+            )
+        tenant_id = (m365_ch.oauth_tenant_id or "").strip()
+        client_id = (m365_ch.oauth_client_id or "").strip()
+        client_secret = (m365_ch.oauth_client_secret or "").strip()
+    elif not client_secret:
+        client_secret = str(prev_cfg.get("client_secret") or "")
+
+    new_cfg = {
+        "enabled": payload.enabled,
+        "provider": payload.provider,
+        "tenant_id": tenant_id,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "auto_redirect": payload.auto_redirect,
+        "end_user_landing": payload.end_user_landing,
+        "allow_local_fallback": payload.allow_local_fallback,
+        "button_label": payload.button_label.strip() or "Entrar con Microsoft 365 (SSO)",
+    }
+    sys_cfg.sso_config = new_cfg
+
+    safe_before = {k: v for k, v in prev_cfg.items() if k != "client_secret"}
+    safe_after = {k: v for k, v in new_cfg.items() if k != "client_secret"}
+    ConfigAuditService(db).record(
+        section="directory",
+        entity_type="sso_config",
+        entity_id="1",
+        action="update",
+        actor=current_user,
+        before_value=safe_before,
+        after_value=safe_after,
+        summary="Configuración SSO Microsoft Entra ID actualizada",
+    )
+    db.commit()
+    return admin_sso_summary(db)
+
+
+@router.post("/auth/sso/test")
+def test_sso_config_admin(
+    payload: SsoConfigTestRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    from app.services.sso_service import get_system_sso_config, test_entra_sso_configuration
+
+    cur_cfg, base_url = get_system_sso_config(db)
+    tenant_id = (payload.tenant_id or "").strip() or str(cur_cfg.get("tenant_id") or "")
+    client_id = (payload.client_id or "").strip() or str(cur_cfg.get("client_id") or "")
+    client_secret = (payload.client_secret or "").strip() or str(cur_cfg.get("client_secret") or "")
+
+    if payload.reuse_m365_mail_credentials:
+        m365_ch = db.scalar(
+            select(EmailChannel).where(
+                EmailChannel.oauth_tenant_id.is_not(None),
+                EmailChannel.oauth_client_id.is_not(None),
+                EmailChannel.oauth_client_secret.is_not(None),
+            )
+        )
+        if m365_ch is not None:
+            tenant_id = (m365_ch.oauth_tenant_id or "").strip()
+            client_id = (m365_ch.oauth_client_id or "").strip()
+            client_secret = (m365_ch.oauth_client_secret or "").strip()
+
+    return test_entra_sso_configuration(
+        tenant_id=tenant_id,
+        client_id=client_id,
+        client_secret=client_secret,
+        redirect_uri=f"{base_url}/api/v1/auth/sso/entra/callback",
+    )

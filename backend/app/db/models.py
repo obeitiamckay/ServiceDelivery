@@ -38,6 +38,7 @@ class SystemSetting(Base):
     )
     default_notification_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     show_sla_to_end_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sso_config: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
     attachment_policy: Mapped[dict[str, Any]] = mapped_column(
         JSONB,
         nullable=False,

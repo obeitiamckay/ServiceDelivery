@@ -24,6 +24,7 @@ set -euo pipefail
 #   --db-password <clave>    Contraseña para rol PostgreSQL 'servicedesk'
 #   --clean-db               Recrea la BD 'servicedesk' vacía (DESTRUCTIVO)
 #   --skip-backup-test       Omite la prueba de backup al finalizar
+#   --autoconfig <archivo>   Archivo JSON exportado (FQDN, SSL DNS, AD, Correo, SLA, SSO) para instalación 100% desatendida
 # ==============================================================================
 
 OFFLINE_WHEELS=""
@@ -37,6 +38,7 @@ NON_INTERACTIVE=0
 DB_PASSWORD=""
 CLEAN_DB=0
 SKIP_BACKUP_TEST=0
+AUTOCONFIG_FILE=""
 NODE_FALLBACK_VER="22.14.0"
 
 while [[ $# -gt 0 ]]; do
@@ -52,6 +54,7 @@ while [[ $# -gt 0 ]]; do
     --db-password)    DB_PASSWORD="$2"; shift 2 ;;
     --clean-db)       CLEAN_DB=1; shift ;;
     --skip-backup-test) SKIP_BACKUP_TEST=1; shift ;;
+    --autoconfig)     AUTOCONFIG_FILE="$2"; NON_INTERACTIVE=1; shift 2 ;;
     -h|--help)
       sed -n '3,26p' "$0" 2>/dev/null || true
       exit 0
@@ -76,6 +79,39 @@ fi
 
 mkdir -p /var/log/servicedelivery
 INSTALL_LOG="/var/log/servicedelivery/install_$(date +%Y%m%d_%H%M%S).log"
+
+# Cargar parámetros de despliegue desde --autoconfig si fue proporcionado
+if [[ -n "$AUTOCONFIG_FILE" ]]; then
+  [[ -f "$AUTOCONFIG_FILE" ]] || fail "No se encontró el archivo de autoconfiguración: $AUTOCONFIG_FILE"
+  AUTOCONFIG_FILE="$(realpath "$AUTOCONFIG_FILE" 2>/dev/null || echo "$AUTOCONFIG_FILE")"
+  log "Cargando parámetros de despliegue desde autoconfiguración: ${AUTOCONFIG_FILE}"
+  AC_PY="$(command -v python3 || true)"
+  if [[ -n "$AC_PY" ]]; then
+    eval "$("$AC_PY" - "$AUTOCONFIG_FILE" <<'PYEOF'
+import json, shlex, sys
+from pathlib import Path
+data = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+dep = data.get("deploy") or {}
+if dep.get("domain"):
+    print(f'TLS_DOMAIN=${{TLS_DOMAIN:-{shlex.quote(str(dep["domain"]))}}}')
+if dep.get("le_email"):
+    print(f'LE_EMAIL=${{LE_EMAIL:-{shlex.quote(str(dep["le_email"]))}}}')
+if dep.get("ssl_mode"):
+    print(f'SSL_MODE=${{SSL_MODE:-{shlex.quote(str(dep["ssl_mode"]))}}}')
+if dep.get("dns_provider"):
+    print(f'DNS_PROVIDER=${{DNS_PROVIDER:-{shlex.quote(str(dep["dns_provider"]))}}}')
+env_map = dep.get("ssl_dns_env") or {}
+if env_map:
+    out = Path("/etc/servicedelivery/ssl-dns.env")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    lines = [f'{k}="{str(v).replace(chr(34), chr(92)+chr(34))}"' for k, v in env_map.items()]
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    out.chmod(0o600)
+PYEOF
+)"
+    ok "Parámetros de despliegue cargados (FQDN=${TLS_DOMAIN:-auto}, SSL=${SSL_MODE:-auto}, DNS=${DNS_PROVIDER:-ninguno})."
+  fi
+fi
 
 # Preguntar FQDN y modo SSL si la ejecución es interactiva y no se pasaron flags
 if [[ "$NON_INTERACTIVE" -eq 0 && -t 0 && -z "$TLS_DOMAIN" ]]; then
@@ -571,6 +607,14 @@ ok "Esquema actualizado: ${ALEMBIC_REV}"
 # Actualizar base_url inicial en system_settings si se proporcionó FQDN
 if [[ -n "$TLS_DOMAIN" ]]; then
   su - postgres -c "psql -d servicedesk -c \"UPDATE system_settings SET base_url = 'https://${TLS_DOMAIN}' WHERE base_url IS NULL OR base_url = '' OR base_url LIKE 'http://localhost%';\"" >/dev/null 2>&1 || true
+fi
+
+# Importar autoconfiguración completa si se proporcionó --autoconfig
+if [[ -n "$AUTOCONFIG_FILE" && -f "$AUTOCONFIG_FILE" ]]; then
+  log "[7.5/10] Aplicando autoconfiguración completa de ServiceDelivery (AD, Correo, SLA, SSO, Catálogo, KB)..."
+  /opt/servicedelivery/venv/bin/python -m app.cli.autoconfig import "$AUTOCONFIG_FILE" --sync-ad \
+    || fail "Falló la importación de autoconfiguración desde ${AUTOCONFIG_FILE}."
+  ok "Autoconfiguración aplicada correctamente."
 fi
 
 # ------------------------------------------------------------------------------

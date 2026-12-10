@@ -173,7 +173,7 @@ export function App() {
           setCurrentUser(me);
           localStorage.setItem("sd_user", JSON.stringify(me));
           if (!me.is_staff) {
-            setActiveView("portal");
+            setActiveView((prev) => (prev === "catalog" || prev === "portal" ? prev : "catalog"));
           }
         }
         setSessionChecked(true);
@@ -198,8 +198,11 @@ export function App() {
     return (
       <AuthGate
         notice={sessionNotice}
-        onAuthenticated={(tok, user) => {
+        onAuthenticated={(tok, user, landingView) => {
           setSessionNotice(null);
+          if (landingView) {
+            setActiveView(landingView);
+          }
           setToken(tok);
           setCurrentUser(user);
         }}
@@ -216,6 +219,7 @@ export function App() {
   }
 
   const logout = () => {
+    sessionStorage.setItem("sd_manual_logout", "1");
     localStorage.removeItem("sd_token");
     localStorage.removeItem("sd_user");
     setToken(null);
