@@ -35,7 +35,7 @@ from app.db.models import (
     User,
     UserCatalogRole,
 )
-from app.services.kb_manuals_seeder import seed_kb_manuals
+from app.services.kb_manuals_seeder import seed_or_regenerate_kb_manuals
 from app.services.rbac_service import RbacService
 
 
@@ -1081,7 +1081,7 @@ def import_autoconfig(
 
         # Seed 12 KB manuals if requested
         if data.get("seed_kb_manuals", True):
-            res_kb = seed_kb_manuals(db, cat.id, regenerate=False)
+            res_kb = seed_or_regenerate_kb_manuals(db, cat.id, overwrite=False)
             kb_manuals_seeded += res_kb.get("created", 0)
 
     db.flush()
