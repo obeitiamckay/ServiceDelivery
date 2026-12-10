@@ -24,19 +24,21 @@ def run_once() -> dict[str, int]:
             db.scalars(
                 select(EmailChannel).where(
                     EmailChannel.is_active.is_(True),
-                    EmailChannel.imap_host.is_not(None),
+                    (EmailChannel.inbound_protocol == "m365_graph")
+                    | (EmailChannel.imap_host.is_not(None)),
                 )
             )
         )
         imap_processed = 0
         for ch in channels:
             try:
-                res = email_svc.poll_imap_channel(ch)
+                res = email_svc.poll_inbound_channel(ch)
                 imap_processed += res["processed"]
             except Exception:
                 logger.exception(
-                    "Error polling IMAP channel %s",
+                    "Error polling inbound email channel %s (%s)",
                     ch.name,
+                    ch.inbound_protocol,
                     extra={"context": {"channel_id": str(ch.id)}},
                 )
 

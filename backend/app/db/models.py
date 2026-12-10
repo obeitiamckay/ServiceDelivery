@@ -757,6 +757,14 @@ class EmailChannel(Base):
     imap_username: Mapped[str | None] = mapped_column(String(255), nullable=True)
     imap_password: Mapped[str | None] = mapped_column(String(255), nullable=True)
     imap_folder: Mapped[str] = mapped_column(String(120), nullable=False, default="INBOX")
+
+    # Inbound protocol: 'none' | 'imap' | 'm365_graph'
+    inbound_protocol: Mapped[str] = mapped_column(String(24), nullable=False, default="imap")
+    oauth_tenant_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    oauth_client_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    oauth_client_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    oauth_mailbox: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     last_polled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

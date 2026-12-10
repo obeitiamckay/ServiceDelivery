@@ -196,12 +196,17 @@ class EmailChannelUpdate(BaseModel):
     smtp_username: str | None = None
     smtp_password: str | None = None
     from_address: str | None = None
+    inbound_protocol: Literal["none", "imap", "m365_graph"] | None = None
     imap_host: str | None = None
     imap_port: int | None = None
     imap_use_ssl: bool | None = None
     imap_username: str | None = None
     imap_password: str | None = None
     imap_folder: str | None = None
+    oauth_tenant_id: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = None
+    oauth_mailbox: str | None = None
     is_active: bool | None = None
 
 
@@ -213,12 +218,17 @@ class EmailChannelTestRequest(BaseModel):
     smtp_username: str = ""
     smtp_password: str = ""
     from_address: str = "soporte@empresa.local"
+    inbound_protocol: Literal["none", "imap", "m365_graph"] | None = None
     imap_host: str | None = None
     imap_port: int = 993
     imap_use_ssl: bool = True
     imap_username: str | None = None
     imap_password: str | None = None
     imap_folder: str = "INBOX"
+    oauth_tenant_id: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = None
+    oauth_mailbox: str | None = None
 
 
 class EmailTemplateCreate(BaseModel):
@@ -1406,12 +1416,17 @@ def list_email_channels_detailed(
             "smtp_username": c.smtp_username,
             "has_smtp_password": bool(c.smtp_password),
             "from_address": c.from_address,
+            "inbound_protocol": c.inbound_protocol,
             "imap_host": c.imap_host,
             "imap_port": c.imap_port,
             "imap_use_ssl": c.imap_use_ssl,
             "imap_username": c.imap_username,
             "has_imap_password": bool(c.imap_password),
             "imap_folder": c.imap_folder,
+            "oauth_tenant_id": c.oauth_tenant_id,
+            "oauth_client_id": c.oauth_client_id,
+            "has_oauth_client_secret": bool(c.oauth_client_secret),
+            "oauth_mailbox": c.oauth_mailbox,
             "is_active": c.is_active,
             "last_polled_at": c.last_polled_at.isoformat() if c.last_polled_at else None,
         }
@@ -1434,15 +1449,21 @@ def update_email_channel(
         "smtp_host": ch.smtp_host,
         "smtp_port": ch.smtp_port,
         "from_address": ch.from_address,
+        "inbound_protocol": ch.inbound_protocol,
         "imap_host": ch.imap_host,
+        "oauth_tenant_id": ch.oauth_tenant_id,
+        "oauth_client_id": ch.oauth_client_id,
+        "oauth_mailbox": ch.oauth_mailbox,
         "is_active": ch.is_active,
     }
     updates = payload.model_dump(exclude_unset=True)
-    # Keep existing passwords when blank string is sent on edit
+    # Keep existing passwords/secrets when blank string is sent on edit
     if updates.get("smtp_password") == "":
         updates.pop("smtp_password", None)
     if updates.get("imap_password") == "":
         updates.pop("imap_password", None)
+    if updates.get("oauth_client_secret") == "":
+        updates.pop("oauth_client_secret", None)
     for k, v in updates.items():
         setattr(ch, k, v)
     after = {
@@ -1450,7 +1471,11 @@ def update_email_channel(
         "smtp_host": ch.smtp_host,
         "smtp_port": ch.smtp_port,
         "from_address": ch.from_address,
+        "inbound_protocol": ch.inbound_protocol,
         "imap_host": ch.imap_host,
+        "oauth_tenant_id": ch.oauth_tenant_id,
+        "oauth_client_id": ch.oauth_client_id,
+        "oauth_mailbox": ch.oauth_mailbox,
         "is_active": ch.is_active,
     }
     ConfigAuditService(db).record(
@@ -1499,27 +1524,59 @@ def test_email_channel_connection(
     db: Session = Depends(get_db),
     _: User = Depends(require_permission("system.admin")),
 ) -> dict[str, Any]:
+    stored: EmailChannel | None = None
     if payload.channel_id is not None:
-        ch = db.scalar(select(EmailChannel).where(EmailChannel.id == payload.channel_id))
-        if ch is None:
+        stored = db.scalar(select(EmailChannel).where(EmailChannel.id == payload.channel_id))
+        if stored is None:
             raise HTTPException(status_code=404, detail="Canal de correo no encontrado")
+
+    if stored is not None and not payload.smtp_host:
+        ch = stored
     else:
-        if not payload.smtp_host:
-            raise HTTPException(status_code=422, detail="Debe especificar smtp_host para probar la conexión")
+        smtp_host = payload.smtp_host or (stored.smtp_host if stored else None)
+        if not smtp_host:
+            raise HTTPException(
+                status_code=422, detail="Debe especificar smtp_host para probar la conexión"
+            )
+        inferred_protocol = payload.inbound_protocol
+        if inferred_protocol is None:
+            if payload.oauth_tenant_id and payload.oauth_client_id:
+                inferred_protocol = "m365_graph"
+            elif payload.imap_host:
+                inferred_protocol = "imap"
+            elif stored is not None:
+                inferred_protocol = stored.inbound_protocol
+            else:
+                inferred_protocol = "none"
+
         ch = EmailChannel(
             name="Prueba",
-            smtp_host=payload.smtp_host,
+            smtp_host=smtp_host,
             smtp_port=payload.smtp_port,
             smtp_use_tls=payload.smtp_use_tls,
             smtp_username=payload.smtp_username,
-            smtp_password=payload.smtp_password,
+            smtp_password=payload.smtp_password
+            or (stored.smtp_password if stored else ""),
             from_address=payload.from_address,
+            inbound_protocol=inferred_protocol,
             imap_host=payload.imap_host,
             imap_port=payload.imap_port,
             imap_use_ssl=payload.imap_use_ssl,
             imap_username=payload.imap_username,
-            imap_password=payload.imap_password,
+            imap_password=payload.imap_password
+            or (stored.imap_password if stored else None),
             imap_folder=payload.imap_folder,
+            oauth_tenant_id=payload.oauth_tenant_id
+            if payload.oauth_tenant_id is not None
+            else (stored.oauth_tenant_id if stored else None),
+            oauth_client_id=payload.oauth_client_id
+            if payload.oauth_client_id is not None
+            else (stored.oauth_client_id if stored else None),
+            oauth_client_secret=payload.oauth_client_secret
+            or (stored.oauth_client_secret if stored else None),
+            oauth_mailbox=payload.oauth_mailbox
+            if payload.oauth_mailbox is not None
+            else (stored.oauth_mailbox if stored else None),
         )
     return EmailService(db).test_connection(ch)
 

@@ -25,11 +25,17 @@ class EmailChannelCreate(BaseModel):
     smtp_username: str = ""
     smtp_password: str = ""
     from_address: str
+    inbound_protocol: Literal["none", "imap", "m365_graph"] = "imap"
     imap_host: str | None = None
     imap_port: int = 993
     imap_use_ssl: bool = True
     imap_username: str | None = None
     imap_password: str | None = None
+    imap_folder: str = "INBOX"
+    oauth_tenant_id: str | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = None
+    oauth_mailbox: str | None = None
 
 
 @router.get("/email/channels")
@@ -45,6 +51,8 @@ def list_email_channels(
             "name": c.name,
             "smtp_host": c.smtp_host,
             "from_address": c.from_address,
+            "inbound_protocol": c.inbound_protocol,
+            "oauth_mailbox": c.oauth_mailbox,
             "is_active": c.is_active,
         }
         for c in rows
@@ -71,7 +79,11 @@ def create_email_channel(
             "name": channel.name,
             "smtp_host": channel.smtp_host,
             "from_address": channel.from_address,
+            "inbound_protocol": channel.inbound_protocol,
             "imap_host": channel.imap_host,
+            "oauth_tenant_id": channel.oauth_tenant_id,
+            "oauth_client_id": channel.oauth_client_id,
+            "oauth_mailbox": channel.oauth_mailbox,
         },
         summary=f"Canal de correo '{channel.name}' creado",
     )
