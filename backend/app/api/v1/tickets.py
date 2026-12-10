@@ -551,6 +551,7 @@ def get_ticket_detail(
         "ticket.status_changed": "Cambio de estado",
         "ticket.first_response_recorded": "Primera respuesta registrada",
         "ticket.triaged": "Triage y SLA actualizados",
+        "ticket.sla_updated": "SLA configurado manualmente",
         "ticket.comment_added": "Comentario / nota agregada",
         "ticket.attachment_added": "Evidencia adjuntada",
         "ticket.escalated": "Ticket escalado",
@@ -616,6 +617,18 @@ def get_ticket_detail(
                 parts.append(f"Prioridad: {nxt['priority_code']}")
             if nxt.get("sla_target_minutes"):
                 parts.append(f"SLA Meta: {nxt['sla_target_minutes']} min")
+        elif et == "ticket.sla_updated":
+            if nxt.get("sla_policy_name"):
+                parts.append(f"Política: {nxt['sla_policy_name']}")
+            if nxt.get("sla_response_target_minutes"):
+                parts.append(f"Respuesta: {nxt['sla_response_target_minutes']} min")
+            if nxt.get("sla_target_minutes"):
+                parts.append(f"Resolución: {nxt['sla_target_minutes']} min")
+            if nxt.get("sla_calendar_mode"):
+                cal_lbl = "24×7" if nxt["sla_calendar_mode"] == "24x7" else "Horario laboral"
+                parts.append(f"Calendario: {cal_lbl}")
+            if nxt.get("reason"):
+                parts.append(f"Motivo: {nxt['reason']}")
         elif et == "ticket.comment_added":
             parts.append("Nota interna privada" if nxt.get("is_internal") else "Respuesta pública al solicitante")
         elif et == "ticket.attachment_added":
@@ -918,6 +931,43 @@ class TicketTriageRequest(BaseModel):
 
 class TriageRulesRequest(BaseModel):
     required_on_triage: list[str] = Field(default_factory=list)
+
+
+class TicketManualSlaRequest(BaseModel):
+    sla_policy_id: uuid.UUID | None = None
+    sla_response_target_minutes: int | None = Field(default=None, ge=1, le=525600)
+    sla_target_minutes: int | None = Field(default=None, ge=1, le=525600)
+    sla_calendar_mode: Literal["business_hours", "24x7"] | None = None
+    sla_warning_pct: int | None = Field(default=None, ge=10, le=99)
+    reason: str | None = Field(default=None, max_length=500)
+
+
+@router.patch("/tickets/{ticket_id}/sla")
+def update_ticket_sla_manual(
+    ticket_id: uuid.UUID,
+    payload: TicketManualSlaRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="Ticket no encontrado")
+    try:
+        updated = TicketService(db).update_ticket_sla(
+            ticket,
+            actor=current_user,
+            sla_policy_id=payload.sla_policy_id,
+            sla_response_target_minutes=payload.sla_response_target_minutes,
+            sla_target_minutes=payload.sla_target_minutes,
+            sla_calendar_mode=payload.sla_calendar_mode,
+            sla_warning_pct=payload.sla_warning_pct,
+            reason=payload.reason,
+        )
+        db.commit()
+    except LookupError as exc:
+        db.rollback()
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _serialize_ticket(updated, db=db)
 
 
 @router.patch("/tickets/{ticket_id}/triage")

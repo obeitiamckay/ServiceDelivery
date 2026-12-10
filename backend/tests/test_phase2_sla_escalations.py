@@ -430,3 +430,91 @@ def test_phase2_24x7_vs_business_hours_response_breach_and_l1_l2_l3_escalations(
     assert len(esc_logs) == 4
     assert esc_logs[-1]["trigger_source"] == "manual"
     assert esc_logs[-1]["to_level"] == "L3"
+
+
+def test_manual_sla_override_on_ticket_and_permissions(db):
+    client = TestClient(app)
+    cat_id, admin_hdr = _bootstrap_phase2_env(client)
+    roles = {r["code"]: r["id"] for r in client.get("/api/v1/rbac/roles").json()}
+
+    # Create end user & agent
+    for upn, name, role_code in [
+        ("final@acme.local", "Usuario Final", "usuario_final"),
+        ("agente_sla@acme.local", "Agente SLA", "agente"),
+    ]:
+        r = client.post(
+            "/api/v1/rbac/users",
+            headers=admin_hdr,
+            json={
+                "upn": upn,
+                "display_name": name,
+                "password": "UserPass123!",
+                "role_id": roles[role_code],
+                "catalog_id": cat_id,
+            },
+        )
+        assert r.status_code == 201
+
+    def _login(upn: str) -> dict[str, str]:
+        tok = client.post("/api/v1/auth/login", json={"upn": upn, "password": "UserPass123!"}).json()[
+            "access_token"
+        ]
+        return {"Authorization": f"Bearer {tok}"}
+
+    final_hdr = _login("final@acme.local")
+    agent_hdr = _login("agente_sla@acme.local")
+
+    # Seed default policies (SLA Estándar + SLA Crítico 24x7)
+    pols = client.post(
+        f"/api/v1/catalogs/{cat_id}/sla-policies/apply-defaults", headers=admin_hdr
+    ).json()
+    crit_pol = next(p for p in pols if p["calendar_mode"] == "24x7")
+
+    ticket = client.post(
+        f"/api/v1/catalogs/{cat_id}/tickets",
+        headers=final_hdr,
+        json={
+            "ticket_type": "incidente",
+            "title": "Servidor facturación lento",
+            "description": "Afecta a bodega central",
+            "priority_code": "alta",
+        },
+    ).json()
+
+    # 1) End user CANNOT change SLA manually
+    forbid = client.patch(
+        f"/api/v1/tickets/{ticket['id']}/sla",
+        headers=final_hdr,
+        json={"sla_target_minutes": 30},
+    )
+    assert forbid.status_code == 403
+
+    # 2) Agent applies SLA Crítico 24x7 + custom resolution override + reason
+    upd = client.patch(
+        f"/api/v1/tickets/{ticket['id']}/sla",
+        headers=agent_hdr,
+        json={
+            "sla_policy_id": crit_pol["id"],
+            "sla_response_target_minutes": 15,
+            "sla_target_minutes": 90,
+            "sla_calendar_mode": "24x7",
+            "sla_warning_pct": 80,
+            "reason": "Impacto directo a facturación de cierre",
+        },
+    )
+    assert upd.status_code == 200
+    body = upd.json()
+    assert body["sla_policy_id"] == crit_pol["id"]
+    assert body["sla_policy_name"] == crit_pol["name"]
+    assert body["sla_calendar_mode"] == "24x7"
+    assert body["sla_warning_pct"] == 80
+    assert body["sla_response_target_minutes"] == 15
+    assert body["sla_flag"]["target_minutes"] == 90
+
+    # 3) Verify audit event appears in ticket timeline
+    detail = client.get(f"/api/v1/tickets/{ticket['id']}", headers=agent_hdr).json()
+    sla_events = [e for e in detail["timeline"] if e["event_type"] == "ticket.sla_updated"]
+    assert len(sla_events) == 1
+    assert "Impacto directo a facturación de cierre" in sla_events[0]["detail"]
+    assert "90 min" in sla_events[0]["detail"]
+

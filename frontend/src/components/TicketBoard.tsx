@@ -170,6 +170,11 @@ interface TicketItem {
   wait_vendor_seconds: number;
   sla_paused_at?: string | null;
   sla_paused_total_seconds?: number;
+  sla_policy_id?: string | null;
+  sla_policy_name?: string | null;
+  sla_calendar_mode?: "business_hours" | "24x7";
+  sla_warning_pct?: number;
+  sla_response_target_minutes?: number;
   root_cause?: string | null;
   solution?: string | null;
   cancel_reason?: string | null;
@@ -406,6 +411,33 @@ export function TicketBoard({
   const [triageUrgency, setTriageUrgency] = useState<"critica" | "moderada" | "nula">("moderada");
   const [triageMsg, setTriageMsg] = useState<string | null>(null);
 
+  // Manual SLA configuration on ticket
+  const [slaPolicies, setSlaPolicies] = useState<
+    Array<{
+      id: string;
+      name: string;
+      calendar_mode: "business_hours" | "24x7";
+      warning_threshold_pct: number;
+      is_default: boolean;
+      is_active: boolean;
+      targets_by_priority: Record<
+        string,
+        { response_minutes: number; resolution_minutes: number }
+      >;
+    }>
+  >([]);
+  const [manualSlaPolicyId, setManualSlaPolicyId] = useState("");
+  const [manualSlaRespMin, setManualSlaRespMin] = useState<number>(60);
+  const [manualSlaResMin, setManualSlaResMin] = useState<number>(480);
+  const [manualSlaCalMode, setManualSlaCalMode] = useState<"business_hours" | "24x7">(
+    "business_hours"
+  );
+  const [manualSlaWarnPct, setManualSlaWarnPct] = useState<number>(75);
+  const [manualSlaReason, setManualSlaReason] = useState("");
+  const [manualSlaBusy, setManualSlaBusy] = useState(false);
+  const [manualSlaMsg, setManualSlaMsg] = useState<string | null>(null);
+  const [manualSlaErr, setManualSlaErr] = useState<string | null>(null);
+
   // Create ticket form
   const [ticketType, setTicketType] = useState<"incidente" | "solicitud">("incidente");
   const [title, setTitle] = useState("");
@@ -537,6 +569,22 @@ export function TicketBoard({
     >(`/api/v1/catalogs/${catalogId}/ticket-templates`, token)
       .then(setTicketTemplates)
       .catch(() => null);
+    apiFetch<
+      Array<{
+        id: string;
+        name: string;
+        calendar_mode: "business_hours" | "24x7";
+        warning_threshold_pct: number;
+        is_default: boolean;
+        is_active: boolean;
+        targets_by_priority: Record<
+          string,
+          { response_minutes: number; resolution_minutes: number }
+        >;
+      }>
+    >(`/api/v1/catalogs/${catalogId}/sla-policies`, token)
+      .then((rows) => setSlaPolicies((rows || []).filter((p) => p.is_active !== false)))
+      .catch(() => null);
   }, [catalogId, token]);
 
   useEffect(() => {
@@ -593,10 +641,44 @@ export function TicketBoard({
 
   useEffect(() => {
     if (selected) {
+      setManualSlaPolicyId(selected.sla_policy_id ?? selected.sla_status?.policy?.id ?? "");
+      setManualSlaRespMin(
+        selected.sla_response_target_minutes ??
+          selected.sla_status?.response?.target_minutes ??
+          60
+      );
+      setManualSlaResMin(
+        selected.sla_status?.resolution?.target_minutes ??
+          selected.sla_flag?.target_minutes ??
+          480
+      );
+      setManualSlaCalMode(
+        (selected.sla_calendar_mode ??
+          selected.sla_status?.policy?.calendar_mode ??
+          "business_hours") as "business_hours" | "24x7"
+      );
+      setManualSlaWarnPct(
+        selected.sla_warning_pct ?? selected.sla_status?.policy?.warning_threshold_pct ?? 75
+      );
+    }
+  }, [
+    selected?.id,
+    selected?.sla_policy_id,
+    selected?.sla_response_target_minutes,
+    selected?.sla_flag?.target_minutes,
+    selected?.sla_calendar_mode,
+    selected?.sla_warning_pct,
+  ]);
+
+  useEffect(() => {
+    if (selected) {
       setTriageCategoryId(selected.category_id ?? "");
       setTriageImpact(selected.impact ?? "medio");
       setTriageUrgency(selected.urgency ?? "moderada");
       setTriageMsg(null);
+      setManualSlaReason("");
+      setManualSlaMsg(null);
+      setManualSlaErr(null);
       setPendingTransition(null);
       setTransitionValues({});
       setTransitionError(null);
@@ -878,8 +960,55 @@ export function TicketBoard({
           updated.sla_flag.target_minutes ?? "-"
         } min.`
       );
+      loadTicketDetail(updated.id);
     } catch (e) {
       setTriageMsg(e instanceof Error ? e.message : "Error actualizando triage");
+    }
+  };
+
+  const handleSelectManualSlaPolicy = (policyId: string) => {
+    setManualSlaPolicyId(policyId);
+    const pol = slaPolicies.find((p) => p.id === policyId);
+    if (!pol || !selected) return;
+    setManualSlaCalMode(pol.calendar_mode);
+    setManualSlaWarnPct(pol.warning_threshold_pct || 75);
+    const target = pol.targets_by_priority?.[selected.priority_code];
+    if (target) {
+      setManualSlaRespMin(target.response_minutes);
+      setManualSlaResMin(target.resolution_minutes);
+    }
+  };
+
+  const handleManualSlaSave = async () => {
+    if (!selected) return;
+    setManualSlaBusy(true);
+    setManualSlaMsg(null);
+    setManualSlaErr(null);
+    try {
+      const updated = await apiFetch<TicketItem>(`/api/v1/tickets/${selected.id}/sla`, token, {
+        method: "PATCH",
+        body: JSON.stringify({
+          sla_policy_id: manualSlaPolicyId || null,
+          sla_response_target_minutes: Math.max(1, Number(manualSlaRespMin) || 60),
+          sla_target_minutes: Math.max(1, Number(manualSlaResMin) || 480),
+          sla_calendar_mode: manualSlaCalMode,
+          sla_warning_pct: Math.min(99, Math.max(10, Number(manualSlaWarnPct) || 75)),
+          reason: manualSlaReason.trim() || null,
+        }),
+      });
+      setSelected(updated);
+      setTickets((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      setManualSlaReason("");
+      setManualSlaMsg(
+        `SLA actualizado: ${updated.sla_policy_name || "Personalizado"} · Resp ${
+          updated.sla_response_target_minutes ?? manualSlaRespMin
+        } min / Resol ${updated.sla_flag.target_minutes ?? manualSlaResMin} min.`
+      );
+      loadTicketDetail(updated.id);
+    } catch (e) {
+      setManualSlaErr(e instanceof Error ? e.message : "No se pudo actualizar el SLA del ticket");
+    } finally {
+      setManualSlaBusy(false);
     }
   };
 
@@ -2151,6 +2280,114 @@ export function TicketBoard({
                 Actualizar Triage y SLA
               </button>
               {triageMsg && <p className="text-[11px] font-medium text-emerald-700">{triageMsg}</p>}
+            </div>
+
+            {/* Manual SLA Configuration per Ticket */}
+            <div className="space-y-2.5 rounded-2xl border border-violet-200 bg-violet-50/30 p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-violet-950">
+                  Configuración Manual de SLA del Ticket
+                </p>
+                <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-semibold text-violet-800 border border-violet-200">
+                  Actual: {selected.sla_policy_name || selected.sla_status?.policy?.name || "Por Prioridad"} (
+                  {manualSlaCalMode === "24x7" ? "24×7" : "Horario laboral"})
+                </span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase text-slate-500">
+                    Política SLA
+                  </label>
+                  <select
+                    value={manualSlaPolicyId}
+                    onChange={(e) => handleSelectManualSlaPolicy(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  >
+                    <option value="">Mantener / Personalizado</option>
+                    {slaPolicies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.calendar_mode === "24x7" ? "24×7" : "Laboral"})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase text-slate-500">
+                    Calendario SLA
+                  </label>
+                  <select
+                    value={manualSlaCalMode}
+                    onChange={(e) =>
+                      setManualSlaCalMode(e.target.value as "business_hours" | "24x7")
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  >
+                    <option value="business_hours">Horario laboral (7.5 h/día)</option>
+                    <option value="24x7">24×7 continuo</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase text-slate-500">
+                    SLA Respuesta (min) · {(manualSlaRespMin / 60).toFixed(1)} h
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={manualSlaRespMin}
+                    onChange={(e) => setManualSlaRespMin(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase text-slate-500">
+                    SLA Resolución (min) · {(manualSlaResMin / 60).toFixed(1)} h
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={manualSlaResMin}
+                    onChange={(e) => setManualSlaResMin(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10px] font-semibold uppercase text-slate-500">
+                    Alerta naranja (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={99}
+                    value={manualSlaWarnPct}
+                    onChange={(e) =>
+                      setManualSlaWarnPct(Math.min(99, Math.max(10, Number(e.target.value) || 75)))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                  />
+                </div>
+              </div>
+              <input
+                value={manualSlaReason}
+                onChange={(e) => setManualSlaReason(e.target.value)}
+                placeholder="Motivo del ajuste manual de SLA (opcional, queda en el historial)"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                disabled={manualSlaBusy}
+                onClick={handleManualSlaSave}
+                className="w-full cursor-pointer rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {manualSlaBusy ? "Guardando SLA..." : "Aplicar SLA al Ticket"}
+              </button>
+              {manualSlaMsg && (
+                <p className="text-[11px] font-medium text-emerald-700">{manualSlaMsg}</p>
+              )}
+              {manualSlaErr && (
+                <p className="text-[11px] font-medium text-red-600">{manualSlaErr}</p>
+              )}
             </div>
                 </div>
               )}

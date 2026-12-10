@@ -789,6 +789,95 @@ class TicketService:
         self.db.flush()
         return ticket
 
+    def update_ticket_sla(
+        self,
+        ticket: Ticket,
+        *,
+        actor: User,
+        sla_policy_id: uuid.UUID | None = None,
+        sla_response_target_minutes: int | None = None,
+        sla_target_minutes: int | None = None,
+        sla_calendar_mode: str | None = None,
+        sla_warning_pct: int | None = None,
+        reason: str | None = None,
+    ) -> Ticket:
+        """Manually assigns an SLA policy and/or overrides SLA targets on a ticket with full audit."""
+        from app.db.models import SlaPolicy
+
+        prev = {
+            "sla_policy_id": str(ticket.sla_policy_id) if ticket.sla_policy_id else None,
+            "sla_policy_name": ticket.sla_policy_name,
+            "sla_calendar_mode": ticket.sla_calendar_mode,
+            "sla_warning_pct": ticket.sla_warning_pct,
+            "sla_response_target_minutes": ticket.sla_response_target_minutes,
+            "sla_target_minutes": ticket.sla_target_minutes,
+        }
+
+        if sla_policy_id is not None:
+            policy = self.db.scalar(
+                select(SlaPolicy).where(
+                    SlaPolicy.id == sla_policy_id,
+                    SlaPolicy.catalog_id == ticket.catalog_id,
+                )
+            )
+            if policy is None:
+                raise LookupError("Política SLA no encontrada en este catálogo")
+            ticket.sla_policy_id = policy.id
+            ticket.sla_policy_name = policy.name
+            ticket.sla_calendar_mode = policy.calendar_mode or "business_hours"
+            ticket.sla_warning_pct = policy.warning_threshold_pct or 75
+            targets = (policy.targets_by_priority or {}).get(ticket.priority_code) or {}
+            if targets.get("response_minutes") is not None:
+                ticket.sla_response_target_minutes = int(targets["response_minutes"])
+            if targets.get("resolution_minutes") is not None:
+                ticket.sla_target_minutes = int(targets["resolution_minutes"])
+
+        if sla_calendar_mode is not None:
+            ticket.sla_calendar_mode = sla_calendar_mode
+        if sla_warning_pct is not None:
+            ticket.sla_warning_pct = int(sla_warning_pct)
+        if sla_response_target_minutes is not None:
+            ticket.sla_response_target_minutes = max(1, int(sla_response_target_minutes))
+        if sla_target_minutes is not None:
+            ticket.sla_target_minutes = max(1, int(sla_target_minutes))
+
+        # Re-evaluate breach flags cleanly against the updated targets
+        if ticket.first_response_at is None:
+            ticket.sla_response_breached = (
+                ticket.sla_response_elapsed_seconds >= max(1, ticket.sla_response_target_minutes) * 60
+            )
+        if ticket.status_code not in ("resuelto", "cerrado", "cancelado"):
+            ticket.sla_resolution_breached = (
+                ticket.sla_elapsed_working_seconds >= max(1, ticket.sla_target_minutes) * 60
+            )
+
+        now_ts = datetime.now(timezone.utc)
+        ticket.updated_at = now_ts
+
+        self.db.add(
+            LifecycleAuditEvent(
+                catalog_id=ticket.catalog_id,
+                entity_type="ticket",
+                entity_id=str(ticket.id),
+                event_type="ticket.sla_updated",
+                actor_id=str(actor.id),
+                actor_name=actor.display_name,
+                previous_state=prev,
+                new_state={
+                    "sla_policy_id": str(ticket.sla_policy_id) if ticket.sla_policy_id else None,
+                    "sla_policy_name": ticket.sla_policy_name,
+                    "sla_calendar_mode": ticket.sla_calendar_mode,
+                    "sla_warning_pct": ticket.sla_warning_pct,
+                    "sla_response_target_minutes": ticket.sla_response_target_minutes,
+                    "sla_target_minutes": ticket.sla_target_minutes,
+                    "reason": (reason or "").strip() or None,
+                },
+                occurred_at=now_ts,
+            )
+        )
+        self.db.flush()
+        return ticket
+
     def _validate_required_triage_fields(self, ticket: Ticket) -> None:
         catalog = self.db.scalar(
             select(ServiceCatalog).where(ServiceCatalog.id == ticket.catalog_id)
