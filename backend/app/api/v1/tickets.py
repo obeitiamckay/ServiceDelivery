@@ -509,19 +509,199 @@ def get_ticket_detail(
     )
     data["transition_history"] = [_serialize_transition_log(log) for log in transition_logs]
     data["escalation_history"] = [_serialize_escalation_log(log) for log in escalation_logs]
-    data["timeline"] = [
+
+    # Build human-readable Spanish timeline + exact lifecycle milestones for KPI corroboration
+    from app.db.models import TicketCategory
+
+    statuses_map = {
+        s.code: s.name
+        for s in db.scalars(select(TicketStatus).where(TicketStatus.catalog_id == ticket.catalog_id))
+    }
+    groups_map = {
+        str(g.id): g.name
+        for g in db.scalars(select(SupportGroup).where(SupportGroup.catalog_id == ticket.catalog_id))
+    }
+    cats_map = {
+        str(c.id): c.name
+        for c in db.scalars(select(TicketCategory).where(TicketCategory.catalog_id == ticket.catalog_id))
+    }
+    ref_user_ids: set[uuid.UUID] = set()
+    for ev in timeline:
+        for state_dict in (ev.previous_state or {}, ev.new_state or {}):
+            uid = state_dict.get("assignee_id")
+            if uid:
+                try:
+                    ref_user_ids.add(uuid.UUID(str(uid)))
+                except ValueError:
+                    pass
+    users_map = (
         {
-            "id": str(ev.id),
-            "event_type": ev.event_type,
-            "actor_name": ev.actor_name,
-            "previous_state": ev.previous_state,
-            "new_state": ev.new_state,
-            "elapsed_calendar_seconds": ev.elapsed_calendar_seconds,
-            "elapsed_working_seconds": ev.elapsed_working_seconds,
-            "occurred_at": ev.occurred_at.isoformat(),
+            str(u.id): u.display_name
+            for u in db.scalars(select(User).where(User.id.in_(list(ref_user_ids))))
         }
-        for ev in timeline
-    ]
+        if ref_user_ids
+        else {}
+    )
+
+    event_labels = {
+        "ticket.created": "Ticket creado",
+        "ticket.assigned": "Ticket asignado / atendido",
+        "ticket.reassigned": "Ticket reasignado / actualización de asignación",
+        "ticket.auto_assigned": "Asignación automática (cola/regla)",
+        "ticket.status_changed": "Cambio de estado",
+        "ticket.first_response_recorded": "Primera respuesta registrada",
+        "ticket.triaged": "Triage y SLA actualizados",
+        "ticket.comment_added": "Comentario / nota agregada",
+        "ticket.attachment_added": "Evidencia adjuntada",
+        "ticket.escalated": "Ticket escalado",
+        "ticket.approval_approved": "Aprobación otorgada por Manager",
+        "ticket.approval_rejected": "Solicitud rechazada por Manager",
+        "ticket.closed_by_user": "Cerrado por el usuario final",
+        "ticket.auto_closed": "Auto-cierre por vencimiento 48h",
+        "ticket.notify_engineer_not_resolved": "Reabierto por usuario final (no resuelto)",
+        "ticket.reopened": "Ticket reabierto",
+        "ticket.merged": "Ticket fusionado como duplicado",
+    }
+
+    def _describe_event(ev: LifecycleAuditEvent) -> str:
+        prev = ev.previous_state or {}
+        nxt = ev.new_state or {}
+        et = ev.event_type
+        parts: list[str] = []
+        if et == "ticket.created":
+            st_lbl = statuses_map.get(str(nxt.get("status_code") or ""), str(nxt.get("status_code") or "Nuevo"))
+            parts.append(f"Estado inicial: {st_lbl}")
+            if nxt.get("priority_code"):
+                parts.append(f"Prioridad: {nxt['priority_code']}")
+            if nxt.get("device_name"):
+                parts.append(f"Equipo: {nxt['device_name']}")
+        elif et in ("ticket.assigned", "ticket.reassigned", "ticket.auto_assigned"):
+            asg_id = nxt.get("assignee_id")
+            grp_id = nxt.get("support_group_id")
+            if asg_id:
+                parts.append(f"Ingeniero: {users_map.get(str(asg_id), str(asg_id))}")
+            if grp_id:
+                parts.append(f"Cola: {groups_map.get(str(grp_id), str(grp_id))}")
+            if nxt.get("status_code"):
+                st_lbl = statuses_map.get(str(nxt["status_code"]), str(nxt["status_code"]))
+                prev_st = prev.get("status_code")
+                if prev_st and prev_st != nxt["status_code"]:
+                    prev_lbl = statuses_map.get(str(prev_st), str(prev_st))
+                    parts.append(f"Estado: {prev_lbl} → {st_lbl}")
+                else:
+                    parts.append(f"Estado: {st_lbl}")
+            if nxt.get("assignment_method"):
+                parts.append(f"Método: {nxt['assignment_method']}")
+        elif et == "ticket.status_changed":
+            p_st = statuses_map.get(str(prev.get("status_code") or ""), str(prev.get("status_code") or ""))
+            n_st = statuses_map.get(str(nxt.get("status_code") or ""), str(nxt.get("status_code") or ""))
+            if p_st or n_st:
+                parts.append(f"{p_st} → {n_st}")
+            if nxt.get("root_cause"):
+                parts.append(f"Causa: {nxt['root_cause']}")
+            if nxt.get("solution"):
+                parts.append(f"Solución: {nxt['solution']}")
+            if nxt.get("hold_reason"):
+                parts.append(f"Motivo espera: {nxt['hold_reason']}")
+            if nxt.get("cancel_reason"):
+                parts.append(f"Motivo cancelación: {nxt['cancel_reason']}")
+            if nxt.get("reopen_reason"):
+                parts.append(f"Motivo reapertura: {nxt['reopen_reason']}")
+        elif et == "ticket.triaged":
+            if nxt.get("category_id"):
+                parts.append(f"Categoría: {cats_map.get(str(nxt['category_id']), str(nxt['category_id']))}")
+            if nxt.get("impact") or nxt.get("urgency"):
+                parts.append(f"Impacto: {nxt.get('impact', '-')} · Urgencia: {nxt.get('urgency', '-')}")
+            if nxt.get("priority_code"):
+                parts.append(f"Prioridad: {nxt['priority_code']}")
+            if nxt.get("sla_target_minutes"):
+                parts.append(f"SLA Meta: {nxt['sla_target_minutes']} min")
+        elif et == "ticket.comment_added":
+            parts.append("Nota interna privada" if nxt.get("is_internal") else "Respuesta pública al solicitante")
+        elif et == "ticket.attachment_added":
+            parts.append(f"Archivo: {nxt.get('filename', 'adjunto')}")
+        elif et == "ticket.first_response_recorded":
+            parts.append("Reloj de SLA de Respuesta completado")
+        elif et == "ticket.escalated":
+            if nxt.get("to_level"):
+                parts.append(f"Escalado a {nxt['to_level']}")
+            if nxt.get("reason"):
+                parts.append(str(nxt["reason"]))
+        elif nxt:
+            for k, v in list(nxt.items())[:4]:
+                if v is not None:
+                    parts.append(f"{k}: {v}")
+        return " · ".join(parts)
+
+    enriched_timeline: list[dict[str, Any]] = []
+    assigned_at: str | None = None
+    work_started_at: str | None = None
+    has_created_ev = False
+
+    for ev in timeline:
+        iso_ts = ev.occurred_at.isoformat()
+        nxt = ev.new_state or {}
+        if ev.event_type == "ticket.created":
+            has_created_ev = True
+        if assigned_at is None and ev.event_type in (
+            "ticket.assigned",
+            "ticket.auto_assigned",
+            "ticket.reassigned",
+        ):
+            if nxt.get("assignee_id") or nxt.get("support_group_id"):
+                assigned_at = iso_ts
+        if work_started_at is None and nxt.get("status_code") == "en_progreso":
+            work_started_at = iso_ts
+        enriched_timeline.append(
+            {
+                "id": str(ev.id),
+                "event_type": ev.event_type,
+                "event_label": event_labels.get(ev.event_type, ev.event_type),
+                "detail": _describe_event(ev),
+                "actor_name": ev.actor_name or "Sistema",
+                "previous_state": ev.previous_state,
+                "new_state": ev.new_state,
+                "elapsed_calendar_seconds": ev.elapsed_calendar_seconds,
+                "elapsed_working_seconds": ev.elapsed_working_seconds,
+                "occurred_at": iso_ts,
+            }
+        )
+
+    if not has_created_ev:
+        enriched_timeline.insert(
+            0,
+            {
+                "id": f"created-{ticket.id}",
+                "event_type": "ticket.created",
+                "event_label": "Ticket creado",
+                "detail": f"Ticket {ticket.ticket_number} registrado",
+                "actor_name": (data.get("requester_info") or {}).get("display_name") or "Solicitante",
+                "previous_state": None,
+                "new_state": {"ticket_number": ticket.ticket_number},
+                "elapsed_calendar_seconds": 0,
+                "elapsed_working_seconds": 0,
+                "occurred_at": ticket.created_at.isoformat(),
+            },
+        )
+
+    if work_started_at is None:
+        for tr in transition_logs:
+            if tr.to_status_code == "en_progreso":
+                work_started_at = tr.occurred_at.isoformat()
+                break
+
+    data["milestones"] = {
+        "created_at": ticket.created_at.isoformat(),
+        "assigned_at": assigned_at,
+        "work_started_at": work_started_at,
+        "first_response_at": ticket.first_response_at.isoformat() if ticket.first_response_at else None,
+        "resolved_at": ticket.resolved_at.isoformat() if ticket.resolved_at else None,
+        "closed_at": ticket.closed_at.isoformat() if ticket.closed_at else None,
+        "last_state_changed_at": (
+            ticket.last_state_changed_at.isoformat() if ticket.last_state_changed_at else None
+        ),
+    }
+    data["timeline"] = enriched_timeline
     data["comments"] = [
         {
             "id": str(c.id),

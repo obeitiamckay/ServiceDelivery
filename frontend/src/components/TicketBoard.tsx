@@ -182,6 +182,27 @@ interface TicketItem {
   live_kpis?: TicketLiveKpis;
 }
 
+interface TimelineEventItem {
+  id: string;
+  event_type: string;
+  event_label?: string;
+  detail?: string;
+  actor_name: string | null;
+  elapsed_calendar_seconds: number;
+  elapsed_working_seconds: number;
+  occurred_at: string;
+}
+
+interface TicketMilestones {
+  created_at: string;
+  assigned_at: string | null;
+  work_started_at: string | null;
+  first_response_at: string | null;
+  resolved_at: string | null;
+  closed_at: string | null;
+  last_state_changed_at: string | null;
+}
+
 interface TicketDetail extends TicketItem {
   can_view_internal_notes?: boolean;
   comments?: Array<{
@@ -195,6 +216,8 @@ interface TicketDetail extends TicketItem {
   available_transitions?: AvailableTransition[];
   transition_history?: TransitionLogItem[];
   escalation_history?: EscalationLogItem[];
+  timeline?: TimelineEventItem[];
+  milestones?: TicketMilestones;
   linked_assets?: Array<{
     id: string;
     asset_tag: string;
@@ -349,6 +372,8 @@ export function TicketBoard({
   const [availableTransitions, setAvailableTransitions] = useState<AvailableTransition[]>([]);
   const [transitionHistory, setTransitionHistory] = useState<TransitionLogItem[]>([]);
   const [escalationHistory, setEscalationHistory] = useState<EscalationLogItem[]>([]);
+  const [timelineEvents, setTimelineEvents] = useState<TimelineEventItem[]>([]);
+  const [milestones, setMilestones] = useState<TicketMilestones | null>(null);
   const [groups, setGroups] = useState<
     Array<{ id: string; name: string; support_level: string; assignment_mode?: string }>
   >([]);
@@ -401,6 +426,8 @@ export function TicketBoard({
         setAvailableTransitions(detail.available_transitions ?? []);
         setTransitionHistory(detail.transition_history ?? []);
         setEscalationHistory(detail.escalation_history ?? []);
+        setTimelineEvents(detail.timeline ?? []);
+        setMilestones(detail.milestones ?? null);
         setLinkedAssets(detail.linked_assets ?? []);
       })
       .catch(() => null);
@@ -1595,7 +1622,7 @@ export function TicketBoard({
                   },
                   {
                     id: "history" as const,
-                    label: `Historial (${transitionHistory.length + escalationHistory.length})`,
+                    label: `Historial (${timelineEvents.length || transitionHistory.length + escalationHistory.length})`,
                     icon: History,
                   },
                 ].map((tab) => {
@@ -2131,11 +2158,123 @@ export function TicketBoard({
               {/* TAB 5: HISTORIAL */}
               {detailTab === "history" && (
                 <div className="space-y-4">
-                  {escalationHistory.length === 0 && transitionHistory.length === 0 && (
-                    <p className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-400">
-                      Aún no hay transiciones ni escalamientos registrados para este ticket.
-                    </p>
+                  {/* Key Lifecycle Milestones to corroborate KPI timers */}
+                  {milestones && (
+                    <div className="rounded-2xl border border-violet-200 bg-violet-50/40 p-3.5 text-xs">
+                      <div className="mb-2 flex items-center gap-1.5 font-semibold text-violet-950">
+                        <Clock className="h-3.5 w-3.5 text-violet-600" />
+                        <span>Hitos Clave del Ticket (Hora Panamá · Corroboración de KPIs)</span>
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {[
+                          { label: "1. Creado", val: milestones.created_at },
+                          { label: "2. Asignado / Atendido", val: milestones.assigned_at },
+                          { label: "3. Inicio de Trabajo (En Progreso)", val: milestones.work_started_at },
+                          { label: "4. Primera Respuesta", val: milestones.first_response_at },
+                          { label: "5. Resuelto", val: milestones.resolved_at },
+                          { label: "6. Cerrado", val: milestones.closed_at },
+                        ].map((m) => (
+                          <div
+                            key={m.label}
+                            className="rounded-xl border border-white/80 bg-white px-3 py-2"
+                          >
+                            <p className="text-[10px] font-semibold uppercase text-slate-400">
+                              {m.label}
+                            </p>
+                            <p className="mt-0.5 font-mono text-[11px] font-bold text-slate-800">
+                              {m.val
+                                ? new Date(m.val).toLocaleString("es-PA", {
+                                    timeZone: "America/Panama",
+                                    day: "2-digit",
+                                    month: "2-digit",
+                                    year: "numeric",
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    second: "2-digit",
+                                  })
+                                : "Pendiente"}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
                   )}
+
+                  {/* Full Chronological Event Log (Creation, Assignment, Work Start, Triage, Comments, Attachments, Transitions) */}
+                  <div className="space-y-2 rounded-2xl border border-slate-200 p-3.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                        <History className="h-3.5 w-3.5 text-violet-600" />
+                        <span>Bitácora Cronológica Completa ({timelineEvents.length})</span>
+                      </div>
+                      <span className="text-[10px] text-slate-400">
+                        Incluye tiempo laboral acumulado por etapa
+                      </span>
+                    </div>
+                    {timelineEvents.length === 0 ? (
+                      <p className="py-4 text-center text-[11px] text-slate-400">
+                        Sin eventos registrados todavía.
+                      </p>
+                    ) : (
+                      <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+                        {timelineEvents.map((ev) => {
+                          const badgeColor =
+                            ev.event_type === "ticket.created"
+                              ? "bg-sky-100 text-sky-800"
+                              : ev.event_type.includes("assign")
+                                ? "bg-indigo-100 text-indigo-800"
+                                : ev.event_type === "ticket.status_changed"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : ev.event_type === "ticket.escalated"
+                                    ? "bg-rose-100 text-rose-800"
+                                    : ev.event_type === "ticket.triaged"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-slate-100 text-slate-700";
+                          return (
+                            <div
+                              key={ev.id}
+                              className="rounded-xl border border-slate-100 bg-slate-50/80 p-2.5 text-[11px]"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${badgeColor}`}
+                                >
+                                  {ev.event_label || ev.event_type}
+                                </span>
+                                <span className="font-mono text-[10px] font-semibold text-slate-500">
+                                  {new Date(ev.occurred_at).toLocaleString("es-PA", {
+                                    timeZone: "America/Panama",
+                                    day: "2-digit",
+                                    month: "2-digit",
+                                    year: "numeric",
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                    second: "2-digit",
+                                  })}
+                                </span>
+                              </div>
+                              {ev.detail && (
+                                <p className="mt-1 font-medium text-slate-800">{ev.detail}</p>
+                              )}
+                              <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500">
+                                <span>
+                                  Por <strong>{ev.actor_name || "Sistema"}</strong>
+                                </span>
+                                {(ev.elapsed_working_seconds > 0 ||
+                                  ev.elapsed_calendar_seconds > 0) && (
+                                  <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[10px] font-semibold text-violet-800">
+                                    +{formatDurationHms(ev.elapsed_working_seconds)} laboral ·{" "}
+                                    {formatDurationHms(ev.elapsed_calendar_seconds)} calendario
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Escalation History (Phase 2) */}
                   {escalationHistory.length > 0 && (
               <div className="space-y-2 rounded-2xl border border-slate-200 p-3.5 text-xs">

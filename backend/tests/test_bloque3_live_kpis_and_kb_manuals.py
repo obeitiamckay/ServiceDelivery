@@ -135,11 +135,19 @@ def test_live_per_ticket_kpis_and_12_kb_manuals_seed_edit_regenerate(db):
     assert live_prog["workload_pct"] == 46.7  # 3.5 / 7.5 * 100
     assert live_prog["effectiveness_pct"] == 233.3  # 3.5 / 1.5 * 100
 
-    # API response includes live_kpis object
+    # API response includes live_kpis, milestones & full human-readable timeline
     api_ticket = client.get(f"/api/v1/tickets/{t.id}", headers=admin_hdr)
     assert api_ticket.status_code == 200
-    assert "live_kpis" in api_ticket.json()
-    assert api_ticket.json()["live_kpis"]["daily_work_hours"] == 7.5
+    body = api_ticket.json()
+    assert "live_kpis" in body
+    assert body["live_kpis"]["daily_work_hours"] == 7.5
+    assert body["milestones"]["created_at"] is not None
+    assert body["milestones"]["assigned_at"] is not None
+    assert body["milestones"]["work_started_at"] is not None
+    ev_types = [ev["event_type"] for ev in body["timeline"]]
+    assert "ticket.created" in ev_types
+    assert "ticket.assigned" in ev_types
+    assert all(ev.get("event_label") for ev in body["timeline"])
 
     # 2. Bloque 3: Seed 12 KB manuals (11 internal + 1 public)
     seed_resp = client.post(
