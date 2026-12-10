@@ -388,7 +388,7 @@ def test_ad_portal_access_group_gate_restricts_non_members_from_catalog_and_tick
         is_active=True,
     )
     db.add(dom)
-    db.flush()
+    db.commit()
 
     # Configure SG.ServiceDesk via PATCH endpoint
     set_gate = client.patch(
