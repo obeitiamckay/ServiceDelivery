@@ -421,8 +421,12 @@ def test_ad_portal_access_group_gate_restricts_non_members_from_catalog_and_tick
     rbac.assign_user_role(user_id=u_allowed.id, role_id=roles["end_user"].id, catalog_id=None, assigned_via="ad_sync")
     db.commit()
 
-    hdr_blocked = {"Authorization": f"Bearer {create_access_token(u_blocked.id, u_blocked.upn)}"}
-    hdr_allowed = {"Authorization": f"Bearer {create_access_token(u_allowed.id, u_allowed.upn)}"}
+    hdr_blocked = {
+        "Authorization": f"Bearer {create_access_token(user_id=u_blocked.id, upn=u_blocked.upn)}"
+    }
+    hdr_allowed = {
+        "Authorization": f"Bearer {create_access_token(user_id=u_allowed.id, upn=u_allowed.upn)}"
+    }
 
     # Blocked user cannot view catalog items, request services, or create tickets
     assert client.get(f"/api/v1/catalogs/{cat_id}/items", headers=hdr_blocked).status_code == 403
