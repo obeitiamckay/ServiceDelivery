@@ -439,8 +439,8 @@ def test_manual_sla_override_on_ticket_and_permissions(db):
 
     # Create end user & agent
     for upn, name, role_code in [
-        ("final@acme.local", "Usuario Final", "usuario_final"),
-        ("agente_sla@acme.local", "Agente SLA", "agente"),
+        ("final@acme.local", "Usuario Final", "end_user"),
+        ("agente_sla@acme.local", "Agente SLA", "technician"),
     ]:
         r = client.post(
             "/api/v1/rbac/users",
