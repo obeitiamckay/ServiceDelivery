@@ -84,9 +84,34 @@ echo "[5/8] Actualizando dependencias Python (Backend + Sidecar) y verificando i
 /opt/servicedelivery/venv/bin/pip install --quiet --upgrade pip setuptools wheel || true
 /opt/servicedelivery/venv/bin/pip install --upgrade "$APP_DIR/backend"
 /opt/servicedelivery/venv/bin/python -c \
-  "import fastapi, uvicorn, sqlalchemy, psycopg, alembic, openpyxl, reportlab, ldap3, httpx, jwt, cryptography, bcrypt; print('  Python deps OK (cryptography ' + cryptography.__version__ + ')')"
+  "import fastapi, uvicorn, sqlalchemy, psycopg, alembic, openpyxl, reportlab, ldap3, httpx, jwt, cryptography, bcrypt, oracledb; print('  Python deps OK (cryptography ' + cryptography.__version__ + ', oracledb ' + oracledb.__version__ + ')')"
 if [[ -x "/opt/servicedelivery-sidecar/venv/bin/pip" ]]; then
   /opt/servicedelivery-sidecar/venv/bin/pip install --upgrade /opt/servicedelivery-sidecar
+fi
+
+# Asegurar Oracle Instant Client 19c Basic Light (solo si no existe aún, para Oracle 11g+ Thick Mode)
+if [[ "$(uname -m)" == "x86_64" && ! -f /opt/oracle/instantclient_19/libclntsh.so.19.1 ]]; then
+  echo "  Verificando Oracle Instant Client 19c (soporte CMDB Oracle 11g+)..."
+  dnf install -y libaio libnsl unzip >/dev/null 2>&1 || true
+  mkdir -p /opt/oracle
+  for IC_VER in "1925000:19.25.0.0.0" "1924000:19.24.0.0.0"; do
+    IC_DIR_VER="${IC_VER%%:*}"
+    IC_FILE_VER="${IC_VER##*:}"
+    IC_URL="https://download.oracle.com/otn_software/linux/instantclient/${IC_DIR_VER}/instantclient-basiclite-linux.x64-${IC_FILE_VER}dbru.zip"
+    if curl -fsSL --connect-timeout 15 --max-time 120 "$IC_URL" -o /tmp/oracle-ic19.zip 2>/dev/null; then
+      rm -rf /opt/oracle/instantclient_19_* /opt/oracle/instantclient_19
+      unzip -qo /tmp/oracle-ic19.zip -d /opt/oracle
+      rm -f /tmp/oracle-ic19.zip
+      IC_EXTRACTED="$(ls -d /opt/oracle/instantclient_19_* 2>/dev/null | head -n 1 || true)"
+      if [[ -n "$IC_EXTRACTED" ]]; then
+        ln -sfn "$IC_EXTRACTED" /opt/oracle/instantclient_19
+        echo "/opt/oracle/instantclient_19" > /etc/ld.so.conf.d/oracle-instantclient.conf
+        ldconfig || true
+        echo "  Oracle Instant Client 19c instalado en /opt/oracle/instantclient_19."
+        break
+      fi
+    fi
+  done
 fi
 
 echo "[6/8] Actualizando dependencias Frontend y compilando dist..."

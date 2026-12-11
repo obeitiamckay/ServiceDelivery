@@ -16,6 +16,7 @@ from app.db.models import (
     CannedResponse,
     CatalogSchedule,
     ChangeTypeConfig,
+    CmdbOracleDbConfig,
     EmailChannel,
     EmailTemplate,
     EscalationRule,
@@ -461,6 +462,31 @@ def export_autoconfig(
             )
         ]
 
+        oracle_db_configs_data = [
+            {
+                "name": oc.name,
+                "host": oc.host,
+                "port": oc.port,
+                "service_name": oc.service_name,
+                "sid": oc.sid,
+                "use_thick_mode": oc.use_thick_mode,
+                "instant_client_dir": oc.instant_client_dir,
+                "username": oc.username,
+                "password": oc.password if include_secrets else "",
+                "sql_query": oc.sql_query,
+                "column_mapping": dict(oc.column_mapping or {}),
+                "status_mapping": dict(oc.status_mapping or {}),
+                "auto_sync_enabled": oc.auto_sync_enabled,
+                "sync_interval_minutes": oc.sync_interval_minutes,
+                "is_active": oc.is_active,
+            }
+            for oc in db.scalars(
+                select(CmdbOracleDbConfig)
+                .where(CmdbOracleDbConfig.catalog_id == cat.id)
+                .order_by(CmdbOracleDbConfig.created_at.asc())
+            )
+        ]
+
         catalogs_out.append(
             {
                 "slug": cat.slug,
@@ -485,6 +511,7 @@ def export_autoconfig(
                 "canned_responses": canned_data,
                 "ticket_templates": templates_data,
                 "change_type_configs": change_types_data,
+                "cmdb_oracle_db_configs": oracle_db_configs_data,
             }
         )
 
@@ -1078,6 +1105,40 @@ def import_autoconfig(
             else:
                 for k, v in ct_in.items():
                     setattr(existing_ct, k, v)
+
+        # CMDB Oracle DB Connectors (Read-Only)
+        for oc_in in c_in.get("cmdb_oracle_db_configs") or []:
+            existing_oc = db.scalar(
+                select(CmdbOracleDbConfig).where(
+                    CmdbOracleDbConfig.catalog_id == cat.id,
+                    CmdbOracleDbConfig.name == oc_in["name"],
+                )
+            )
+            oc_fields = {
+                "name": oc_in["name"],
+                "host": oc_in["host"],
+                "port": int(oc_in.get("port", 1521)),
+                "service_name": oc_in.get("service_name"),
+                "sid": oc_in.get("sid"),
+                "use_thick_mode": bool(oc_in.get("use_thick_mode", True)),
+                "instant_client_dir": oc_in.get("instant_client_dir")
+                or "/opt/oracle/instantclient_19",
+                "username": oc_in["username"],
+                "password": oc_in.get("password") or "",
+                "sql_query": oc_in["sql_query"],
+                "column_mapping": dict(oc_in.get("column_mapping") or {}),
+                "status_mapping": dict(oc_in.get("status_mapping") or {}),
+                "auto_sync_enabled": bool(oc_in.get("auto_sync_enabled", False)),
+                "sync_interval_minutes": int(oc_in.get("sync_interval_minutes", 360)),
+                "is_active": bool(oc_in.get("is_active", True)),
+            }
+            if existing_oc is None:
+                db.add(CmdbOracleDbConfig(catalog_id=cat.id, **oc_fields))
+            else:
+                for k, v in oc_fields.items():
+                    if k == "password" and not v:
+                        continue
+                    setattr(existing_oc, k, v)
 
         # Seed 12 KB manuals if requested
         if data.get("seed_kb_manuals", True):

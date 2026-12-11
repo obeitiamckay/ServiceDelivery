@@ -35,6 +35,7 @@ import { DirectoryConfigEditor } from "./config/DirectoryConfigEditor";
 import { ChangeWorkflowConfigEditor } from "./config/ChangeWorkflowConfigEditor";
 import { ProductivityConfigEditor } from "./config/ProductivityConfigEditor";
 import { WorkflowRulesEditor } from "./config/WorkflowRulesEditor";
+import { CmdbOracleConfigEditor } from "./config/CmdbOracleConfigEditor";
 import { ConfigAuditViewer } from "./config/ConfigAuditViewer";
 
 interface SettingsConsoleProps {
@@ -82,7 +83,7 @@ const NAV_ITEMS: Array<{
   { key: "changes_cab", label: "Cambios y CAB", icon: GitPullRequest, requiresCatalog: true },
   { key: "productivity", label: "Productividad y CSAT", icon: Star, requiresCatalog: true },
   { key: "workflows", label: "Motor de Workflow", icon: Zap, requiresCatalog: true },
-  { key: "cmdb", label: "CMDB y Oracle ERP", icon: Database, requiresCatalog: true },
+  { key: "cmdb", label: "CMDB y Oracle DB", icon: Database, requiresCatalog: true },
   { key: "maint", label: "Mantenimiento Servidor", icon: Terminal, adminOnly: true },
   { key: "audit", label: "Bitácora de Configuración", icon: History },
 ];
@@ -96,9 +97,6 @@ export function SettingsConsole({
   onConfigChanged,
 }: SettingsConsoleProps) {
   const [section, setSection] = useState<AdminSection>("organization");
-  const [erpUrl, setErpUrl] = useState("");
-  const [erpToken, setErpToken] = useState("");
-  const [cmdbMsg, setCmdbMsg] = useState<string | null>(null);
   const [maintOut, setMaintOut] = useState("");
   const [maintRunning, setMaintRunning] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<{
@@ -110,30 +108,6 @@ export function SettingsConsole({
   } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [exportingAc, setExportingAc] = useState(false);
-
-  const handleSaveCmdb = async () => {
-    setCmdbMsg(null);
-    try {
-      await apiFetch(`/api/v1/catalogs/${catalogId}/cmdb/asset-types/apply-defaults`, token, {
-        method: "POST",
-      });
-      if (erpUrl.trim()) {
-        await apiFetch("/api/v1/erp/config", token, {
-          method: "POST",
-          body: JSON.stringify({
-            catalog_id: catalogId,
-            name: "Oracle ERP REST",
-            base_url: erpUrl.trim(),
-            auth_type: "bearer",
-            auth_token: erpToken.trim(),
-          }),
-        });
-      }
-      setCmdbMsg("Tipos de activos CMDB (Red y Licencias) y configuración Oracle ERP aplicados.");
-    } catch (e) {
-      setCmdbMsg(e instanceof Error ? e.message : "Error guardando CMDB/ERP");
-    }
-  };
 
   const checkUpdates = async () => {
     setCheckingUpdate(true);
@@ -324,41 +298,11 @@ export function SettingsConsole({
               <DirectoryConfigEditor token={token} onChanged={() => onConfigChanged?.()} />
             )}
             {section === "cmdb" && (
-              <div className="space-y-4">
-                <div className="flex items-center gap-2">
-                  <Database className="h-5 w-5 text-violet-600" />
-                  <h3 className="text-base font-semibold text-slate-900">
-                    CMDB (Activos y Licencias) e Integración Oracle ERP REST
-                  </h3>
-                </div>
-                {cmdbMsg && (
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800">
-                    {cmdbMsg}
-                  </div>
-                )}
-                <div className="grid gap-3 md:grid-cols-2">
-                  <input
-                    value={erpUrl}
-                    onChange={(e) => setErpUrl(e.target.value)}
-                    placeholder="URL base Oracle ERP / ORDS (ej. https://erp.miempresa.com/ords)"
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="password"
-                    value={erpToken}
-                    onChange={(e) => setErpToken(e.target.value)}
-                    placeholder="Bearer Token Oracle ERP"
-                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs"
-                  />
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveCmdb}
-                  className="gradient-primary cursor-pointer rounded-full px-6 py-2 text-xs font-semibold text-white"
-                >
-                  Inicializar esquemas CMDB y guardar ERP
-                </button>
-              </div>
+              <CmdbOracleConfigEditor
+                catalogId={catalogId}
+                token={token}
+                onChanged={() => onConfigChanged?.()}
+              />
             )}
             {section === "maint" && isAdmin && (
               <div className="space-y-5">

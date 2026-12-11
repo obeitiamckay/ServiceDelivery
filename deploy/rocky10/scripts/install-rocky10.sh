@@ -253,9 +253,9 @@ log "[1/10] Instalando y validando paquetes base del sistema..."
 
 if [[ -z "$OFFLINE_WHEELS" ]]; then
   dnf install -y \
-    git curl tar xz openssl ca-certificates \
+    git curl tar xz unzip openssl ca-certificates \
     nginx policycoreutils-python-utils firewalld cronie \
-    c-ares gcc libpq-devel || true
+    c-ares gcc libpq-devel libaio libnsl || true
   # Evitar error de símbolo c-ares con Node en Rocky 10
   dnf upgrade -y c-ares || true
   if ! command -v psql >/dev/null 2>&1; then
@@ -472,9 +472,41 @@ else
 fi
 
 /opt/servicedelivery/venv/bin/python -c \
-  "import fastapi, uvicorn, sqlalchemy, psycopg, alembic, openpyxl, reportlab, ldap3, httpx, jwt, cryptography, bcrypt" \
+  "import fastapi, uvicorn, sqlalchemy, psycopg, alembic, openpyxl, reportlab, ldap3, httpx, jwt, cryptography, bcrypt, oracledb" \
   || fail "Faltan librerías críticas en el entorno Python del backend."
-ok "Dependencias Python verificadas (Backend + Sidecar)."
+ok "Dependencias Python verificadas (Backend + Sidecar + Oracle)."
+
+# Oracle Instant Client 19c Basic Light (para conectar en modo Thick a Oracle 11g / 12c / 19c+)
+if [[ -z "$OFFLINE_WHEELS" && ! -f /opt/oracle/instantclient_19/libclntsh.so.19.1 ]]; then
+  if [[ "$(uname -m)" == "x86_64" ]]; then
+    log "Instalando Oracle Instant Client 19c Basic Light (soporte CMDB Oracle 11g+)..."
+    mkdir -p /opt/oracle
+    IC_OK=0
+    for IC_VER in "1925000:19.25.0.0.0" "1924000:19.24.0.0.0" "1923000:19.23.0.0.0"; do
+      IC_DIR_VER="${IC_VER%%:*}"
+      IC_FILE_VER="${IC_VER##*:}"
+      IC_URL="https://download.oracle.com/otn_software/linux/instantclient/${IC_DIR_VER}/instantclient-basiclite-linux.x64-${IC_FILE_VER}dbru.zip"
+      if curl -fsSL --connect-timeout 15 --max-time 120 "$IC_URL" -o /tmp/oracle-ic19.zip 2>/dev/null; then
+        rm -rf /opt/oracle/instantclient_19_* /opt/oracle/instantclient_19
+        unzip -qo /tmp/oracle-ic19.zip -d /opt/oracle
+        rm -f /tmp/oracle-ic19.zip
+        IC_EXTRACTED="$(ls -d /opt/oracle/instantclient_19_* 2>/dev/null | head -n 1 || true)"
+        if [[ -n "$IC_EXTRACTED" ]]; then
+          ln -sfn "$IC_EXTRACTED" /opt/oracle/instantclient_19
+          echo "/opt/oracle/instantclient_19" > /etc/ld.so.conf.d/oracle-instantclient.conf
+          ldconfig || true
+          IC_OK=1
+          break
+        fi
+      fi
+    done
+    if [[ "$IC_OK" -eq 1 ]]; then
+      ok "Oracle Instant Client 19c instalado en /opt/oracle/instantclient_19."
+    else
+      warn "No se pudo descargar Oracle Instant Client 19c (no es bloqueante; modo Thin funciona para Oracle 12c+)."
+    fi
+  fi
+fi
 
 # ------------------------------------------------------------------------------
 # [5/10] Node.js >= 20 y Compilación del Frontend React/Vite

@@ -6,7 +6,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -21,6 +22,7 @@ from app.db.models import (
     CmdbCiRelation,
     CmdbLicense,
     CmdbLicenseAssignment,
+    CmdbOracleDbConfig,
     KbArticle,
     LifecycleAuditEvent,
     Ticket,
@@ -28,6 +30,14 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
+from app.services.cmdb_import_service import (
+    DEFAULT_ORACLE_COLUMN_MAPPING,
+    DEFAULT_ORACLE_SQL_TEMPLATE,
+    DEFAULT_ORACLE_STATUS_MAPPING,
+    ExcelCmdbImportService,
+    OracleCmdbService,
+    validate_readonly_oracle_sql,
+)
 from app.services.config_audit_service import ConfigAuditService
 from app.services.kb_cmdb_service import analyze_ci_impact, suggest_kb_articles
 from app.services.kb_manuals_seeder import seed_or_regenerate_kb_manuals
@@ -810,3 +820,413 @@ def release_license_seat(
         db.delete(a)
         db.commit()
     return _serialize_license(db, lic)
+
+
+# ---------------------------------------------------------------------------
+# 4. CMDB Bulk Excel (.xlsx) Import
+# ---------------------------------------------------------------------------
+
+
+@router.get("/catalogs/{catalog_id}/cmdb/excel/template")
+def download_cmdb_excel_template(
+    catalog_id: uuid.UUID,
+    _: User = Depends(require_permission("tickets.work")),
+) -> Response:
+    data = ExcelCmdbImportService.generate_template_bytes()
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": 'attachment; filename="plantilla_cmdb_activos.xlsx"'
+        },
+    )
+
+
+@router.post("/catalogs/{catalog_id}/cmdb/excel/preview")
+async def preview_cmdb_excel_import(
+    catalog_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    fname = (file.filename or "").lower()
+    if not fname.endswith(".xlsx"):
+        raise HTTPException(
+            status_code=422, detail="Solo se admiten archivos Excel en formato .xlsx."
+        )
+    content = await file.read()
+    if len(content) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=422, detail="El archivo Excel excede el límite máximo de 15 MB."
+        )
+    try:
+        return ExcelCmdbImportService.preview_excel(db, catalog_id, content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=422, detail=f"No se pudo leer el archivo Excel: {exc}"
+        ) from exc
+
+
+@router.post("/catalogs/{catalog_id}/cmdb/excel/import")
+async def execute_cmdb_excel_import(
+    catalog_id: uuid.UUID,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    fname = (file.filename or "").lower()
+    if not fname.endswith(".xlsx"):
+        raise HTTPException(
+            status_code=422, detail="Solo se admiten archivos Excel en formato .xlsx."
+        )
+    content = await file.read()
+    if len(content) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=422, detail="El archivo Excel excede el límite máximo de 15 MB."
+        )
+    try:
+        res = ExcelCmdbImportService.import_excel(db, catalog_id, content)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=422, detail=f"Error procesando Excel CMDB: {exc}"
+        ) from exc
+
+    ConfigAuditService(db).record(
+        section="cmdb",
+        entity_type="cmdb_excel_import",
+        entity_id=str(catalog_id),
+        catalog_id=catalog_id,
+        action="import",
+        actor=current_user,
+        after_value={
+            "filename": file.filename,
+            "created": res["created"],
+            "updated": res["updated"],
+            "error_count": res["error_count"],
+        },
+        summary=f"Importación Excel CMDB: {res['created']} creados, {res['updated']} actualizados",
+    )
+    db.commit()
+    return res
+
+
+# ---------------------------------------------------------------------------
+# 5. CMDB Direct Read-Only Oracle Database Connector (11g / 12c / 19c+)
+# ---------------------------------------------------------------------------
+
+
+class OracleDbConfigCreate(BaseModel):
+    name: str = Field(default="Oracle Activo Fijo", min_length=2, max_length=120)
+    host: str = Field(min_length=2, max_length=255)
+    port: int = Field(default=1521, ge=1, le=65535)
+    service_name: str | None = Field(default=None, max_length=120)
+    sid: str | None = Field(default=None, max_length=120)
+    use_thick_mode: bool = True
+    instant_client_dir: str | None = Field(default="/opt/oracle/instantclient_19", max_length=255)
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(default="", max_length=255)
+    sql_query: str = Field(min_length=10)
+    column_mapping: dict[str, Any] = Field(default_factory=lambda: dict(DEFAULT_ORACLE_COLUMN_MAPPING))
+    status_mapping: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_ORACLE_STATUS_MAPPING))
+    auto_sync_enabled: bool = False
+    sync_interval_minutes: int = Field(default=360, ge=15, le=10080)
+    is_active: bool = True
+
+
+class OracleDbConfigUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    host: str | None = Field(default=None, min_length=2, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    service_name: str | None = None
+    sid: str | None = None
+    use_thick_mode: bool | None = None
+    instant_client_dir: str | None = None
+    username: str | None = None
+    password: str | None = None
+    sql_query: str | None = None
+    column_mapping: dict[str, Any] | None = None
+    status_mapping: dict[str, str] | None = None
+    auto_sync_enabled: bool | None = None
+    sync_interval_minutes: int | None = Field(default=None, ge=15, le=10080)
+    is_active: bool | None = None
+
+
+class OracleDbTestRequest(BaseModel):
+    config_id: uuid.UUID | None = None
+    host: str | None = None
+    port: int = 1521
+    service_name: str | None = None
+    sid: str | None = None
+    use_thick_mode: bool = True
+    instant_client_dir: str | None = "/opt/oracle/instantclient_19"
+    username: str | None = None
+    password: str | None = None
+    sql_query: str | None = None
+    limit: int = Field(default=8, ge=1, le=25)
+
+
+def _serialize_oracle_cfg(cfg: CmdbOracleDbConfig) -> dict[str, Any]:
+    return {
+        "id": str(cfg.id),
+        "catalog_id": str(cfg.catalog_id),
+        "name": cfg.name,
+        "host": cfg.host,
+        "port": cfg.port,
+        "service_name": cfg.service_name,
+        "sid": cfg.sid,
+        "use_thick_mode": cfg.use_thick_mode,
+        "instant_client_dir": cfg.instant_client_dir,
+        "username": cfg.username,
+        "has_password": bool(cfg.password),
+        "sql_query": cfg.sql_query,
+        "column_mapping": cfg.column_mapping or {},
+        "status_mapping": cfg.status_mapping or {},
+        "auto_sync_enabled": cfg.auto_sync_enabled,
+        "sync_interval_minutes": cfg.sync_interval_minutes,
+        "last_sync_at": cfg.last_sync_at.isoformat() if cfg.last_sync_at else None,
+        "last_sync_summary": cfg.last_sync_summary,
+        "is_active": cfg.is_active,
+    }
+
+
+@router.get("/catalogs/{catalog_id}/cmdb/oracle-db/defaults")
+def get_oracle_db_defaults(
+    catalog_id: uuid.UUID,
+    _: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    return {
+        "sql_query": DEFAULT_ORACLE_SQL_TEMPLATE,
+        "column_mapping": DEFAULT_ORACLE_COLUMN_MAPPING,
+        "status_mapping": DEFAULT_ORACLE_STATUS_MAPPING,
+        "instant_client_dir": "/opt/oracle/instantclient_19",
+    }
+
+
+@router.get("/catalogs/{catalog_id}/cmdb/oracle-db")
+def list_oracle_db_configs(
+    catalog_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("tickets.work")),
+) -> list[dict[str, Any]]:
+    rows = list(
+        db.scalars(
+            select(CmdbOracleDbConfig)
+            .where(CmdbOracleDbConfig.catalog_id == catalog_id)
+            .order_by(CmdbOracleDbConfig.created_at.desc())
+        )
+    )
+    return [_serialize_oracle_cfg(r) for r in rows]
+
+
+@router.post("/catalogs/{catalog_id}/cmdb/oracle-db", status_code=status.HTTP_201_CREATED)
+def create_oracle_db_config(
+    catalog_id: uuid.UUID,
+    payload: OracleDbConfigCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    if not (payload.service_name or payload.sid):
+        raise HTTPException(status_code=422, detail="Debes indicar Service Name o SID de Oracle.")
+    try:
+        clean_sql = validate_readonly_oracle_sql(payload.sql_query)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    cfg = CmdbOracleDbConfig(
+        catalog_id=catalog_id,
+        name=payload.name.strip(),
+        host=payload.host.strip(),
+        port=payload.port,
+        service_name=payload.service_name.strip() if payload.service_name else None,
+        sid=payload.sid.strip() if payload.sid else None,
+        use_thick_mode=payload.use_thick_mode,
+        instant_client_dir=payload.instant_client_dir.strip() if payload.instant_client_dir else None,
+        username=payload.username.strip(),
+        password=payload.password,
+        sql_query=clean_sql,
+        column_mapping=payload.column_mapping,
+        status_mapping=payload.status_mapping,
+        auto_sync_enabled=payload.auto_sync_enabled,
+        sync_interval_minutes=payload.sync_interval_minutes,
+        is_active=payload.is_active,
+    )
+    db.add(cfg)
+    db.flush()
+    ConfigAuditService(db).record(
+        section="cmdb",
+        entity_type="cmdb_oracle_db_config",
+        entity_id=cfg.id,
+        catalog_id=catalog_id,
+        action="create",
+        actor=current_user,
+        after_value={
+            "name": cfg.name,
+            "host": cfg.host,
+            "port": cfg.port,
+            "service_name": cfg.service_name,
+            "sid": cfg.sid,
+            "username": cfg.username,
+            "auto_sync_enabled": cfg.auto_sync_enabled,
+        },
+        summary=f"Conector Oracle DB '{cfg.name}' creado",
+    )
+    db.commit()
+    return _serialize_oracle_cfg(cfg)
+
+
+@router.patch("/cmdb/oracle-db/{config_id}")
+def update_oracle_db_config(
+    config_id: uuid.UUID,
+    payload: OracleDbConfigUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    cfg = db.scalar(select(CmdbOracleDbConfig).where(CmdbOracleDbConfig.id == config_id))
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="Configuración Oracle DB no encontrada")
+    updates = payload.model_dump(exclude_unset=True)
+    if updates.get("password") == "":
+        updates.pop("password", None)
+    if "sql_query" in updates and updates["sql_query"] is not None:
+        try:
+            updates["sql_query"] = validate_readonly_oracle_sql(updates["sql_query"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    for k, v in updates.items():
+        setattr(cfg, k, v)
+    ConfigAuditService(db).record(
+        section="cmdb",
+        entity_type="cmdb_oracle_db_config",
+        entity_id=cfg.id,
+        catalog_id=cfg.catalog_id,
+        action="update",
+        actor=current_user,
+        after_value={
+            "name": cfg.name,
+            "host": cfg.host,
+            "port": cfg.port,
+            "service_name": cfg.service_name,
+            "auto_sync_enabled": cfg.auto_sync_enabled,
+            "is_active": cfg.is_active,
+        },
+        summary=f"Conector Oracle DB '{cfg.name}' actualizado",
+    )
+    db.commit()
+    return _serialize_oracle_cfg(cfg)
+
+
+@router.delete("/cmdb/oracle-db/{config_id}")
+def delete_oracle_db_config(
+    config_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    cfg = db.scalar(select(CmdbOracleDbConfig).where(CmdbOracleDbConfig.id == config_id))
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="Configuración Oracle DB no encontrada")
+    name = cfg.name
+    cat_id = cfg.catalog_id
+    db.delete(cfg)
+    ConfigAuditService(db).record(
+        section="cmdb",
+        entity_type="cmdb_oracle_db_config",
+        entity_id=config_id,
+        catalog_id=cat_id,
+        action="delete",
+        actor=current_user,
+        summary=f"Conector Oracle DB '{name}' eliminado",
+    )
+    db.commit()
+    return {"deleted": True, "id": str(config_id)}
+
+
+@router.post("/cmdb/oracle-db/test")
+def test_oracle_db_connection(
+    payload: OracleDbTestRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("system.admin")),
+) -> dict[str, Any]:
+    stored: CmdbOracleDbConfig | None = None
+    if payload.config_id is not None:
+        stored = db.scalar(
+            select(CmdbOracleDbConfig).where(CmdbOracleDbConfig.id == payload.config_id)
+        )
+        if stored is None:
+            raise HTTPException(status_code=404, detail="Configuración Oracle DB no encontrada")
+
+    host = (payload.host or (stored.host if stored else "") or "").strip()
+    username = (payload.username or (stored.username if stored else "") or "").strip()
+    password = payload.password if payload.password else (stored.password if stored else "")
+    service_name = (
+        payload.service_name
+        if payload.service_name is not None
+        else (stored.service_name if stored else None)
+    )
+    sid = payload.sid if payload.sid is not None else (stored.sid if stored else None)
+    sql_query = payload.sql_query or (stored.sql_query if stored else DEFAULT_ORACLE_SQL_TEMPLATE)
+
+    if not host or not username:
+        raise HTTPException(status_code=422, detail="Debes indicar host y usuario Oracle.")
+    try:
+        clean_sql = validate_readonly_oracle_sql(sql_query)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    tmp_cfg = CmdbOracleDbConfig(
+        catalog_id=stored.catalog_id if stored else uuid.uuid4(),
+        name="Prueba Oracle",
+        host=host,
+        port=payload.port or (stored.port if stored else 1521),
+        service_name=service_name,
+        sid=sid,
+        use_thick_mode=payload.use_thick_mode,
+        instant_client_dir=payload.instant_client_dir
+        or (stored.instant_client_dir if stored else "/opt/oracle/instantclient_19"),
+        username=username,
+        password=password,
+        sql_query=clean_sql,
+    )
+    try:
+        return OracleCmdbService().test_and_preview(tmp_cfg, limit=payload.limit)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+@router.post("/cmdb/oracle-db/{config_id}/sync")
+def sync_oracle_db_assets(
+    config_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("tickets.work")),
+) -> dict[str, Any]:
+    cfg = db.scalar(select(CmdbOracleDbConfig).where(CmdbOracleDbConfig.id == config_id))
+    if cfg is None:
+        raise HTTPException(status_code=404, detail="Configuración Oracle DB no encontrada")
+    try:
+        res = OracleCmdbService().sync_from_oracle(db, cfg)
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=502, detail=f"Error sincronizando desde Oracle DB: {exc}"
+        ) from exc
+
+    ConfigAuditService(db).record(
+        section="cmdb",
+        entity_type="cmdb_oracle_db_sync",
+        entity_id=cfg.id,
+        catalog_id=cfg.catalog_id,
+        action="sync",
+        actor=current_user,
+        after_value=res,
+        summary=f"Sincronización Oracle '{cfg.name}': {res['created']} creados, {res['updated']} actualizados",
+    )
+    db.commit()
+    return {"config_id": str(cfg.id), "config_name": cfg.name, **res}

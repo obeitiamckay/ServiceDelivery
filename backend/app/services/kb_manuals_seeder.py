@@ -375,10 +375,22 @@ Coordinar los procesos ITIL avanzados alrededor de los incidentes para eliminar 
 - Ciclo completo: `Borrador` → `Evaluación (riesgo/impacto)` → `Aprobación CAB` (permite aprobar o rechazar con motivo) → `Programado en Calendario` → `Implementación` → `Revisión Post-Implementación (PIR)` → `Cerrado`.
 - El calendario valida ventanas de mantenimiento/congelamiento (*blackout*) y detecta automáticamente conflictos cuando dos cambios tocan el mismo activo (CI) en horarios superpuestos.
 
-## 3. CMDB, Relaciones y Licencias (**Módulo CMDB**)
-- Registra activos (servidores, switches, laptops, aplicaciones) vinculados a equipos de AD.
-- Define relaciones entre CIs (`depende de`, `conecta con`, `aloja`) para consultar el análisis de impacto en servicios y el historial de cambios por CI.
-- Controla licencias de software con fechas de vencimiento y alertas de expiración a 30 días.
+## 3. CMDB: Carga Masiva por Excel, Oracle DB (Solo Lectura), Relaciones y Licencias (**Módulo CMDB**)
+- **Registro manual:** registra activos (servidores, switches, laptops, aplicaciones) vinculados a propietarios y equipos de AD.
+- **Carga masiva desde Excel (`.xlsx`):**
+  1. En **Módulo CMDB**, haz clic en **Importar Excel** y luego en **Descargar Plantilla (.xlsx)**.
+  2. Completa los equipos respetando `asset_tag` (código único) y `name` (nombre/descripción). Puedes agregar columnas adicionales como `marca`, `modelo`, `mac_address` o `ip_address` — se guardan automáticamente como atributos técnicos del CI.
+  3. Sube el archivo para ver la **vista previa** (cuántos activos se crearán, cuántos se actualizarán sin duplicarse y si hay filas con error) y confirma la importación.
+- **Integración directa Solo Lectura con Base de Datos Oracle (11g / 12c / 19c+):**
+  1. Ve a **Administración → CMDB y Oracle DB**.
+  2. Configura los parámetros de conexión (`Host`, `Puerto 1521`, `Service Name` o `SID`, usuario y contraseña de solo lectura).
+  3. Para bases de datos **Oracle 11g**, deja activo **Modo Thick (Oracle Instant Client 19c)** en `/opt/oracle/instantclient_19` (instalado automáticamente por el instalador y actualizador en Rocky Linux 10). Para Oracle 12c+ puedes usar Modo Thin.
+  4. Ajusta la **consulta SQL `SELECT` de solo lectura** (el backend bloquea automáticamente cualquier `INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER` o sentencia múltiple `;`) y el mapeo de columnas/estados (`A → activo`, `R → mantenimiento`, `F → retirado`).
+  5. Usa **Probar conexión y vista previa** para verificar versión de Oracle y previsualizar filas reales antes de guardar.
+  6. Activa la **Auto-sincronización periódica** (ej. cada `360` min) o dispara **Sincronizar ahora** desde Administración o el botón **Sincronizar Oracle** en el módulo CMDB.
+- **Relaciones y Licencias:**
+  - Define relaciones entre CIs (`depende de`, `conecta con`, `aloja a`, `respalda a`) para consultar el análisis de impacto en servicios y el historial de cambios por CI.
+  - Controla licencias de software con asientos asignados, fechas de vencimiento y alertas de expiración a 30 días.
 
 ## 4. Motor de Reglas Workflow (**Administración → Reglas de Workflow**)
 - Crea reglas **Si… Entonces…** en eventos `Al crear` o `Al actualizar` un ticket:

@@ -955,6 +955,44 @@ class ErpRestConfig(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
+class CmdbOracleDbConfig(Base):
+    """Configurable read-only direct Oracle Database connector (11g/12c/19c+) for CMDB asset sync."""
+
+    __tablename__ = "cmdb_oracle_db_configs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    catalog_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("service_catalogs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False, default="Oracle Activo Fijo")
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False, default=1521)
+    service_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    sid: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    use_thick_mode: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    instant_client_dir: Mapped[str | None] = mapped_column(
+        String(255), nullable=True, default="/opt/oracle/instantclient_19"
+    )
+    username: Mapped[str] = mapped_column(String(120), nullable=False)
+    password: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    sql_query: Mapped[str] = mapped_column(Text, nullable=False)
+    column_mapping: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    status_mapping: Mapped[dict[str, str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: {"A": "activo", "R": "mantenimiento", "F": "retirado"},
+    )
+    auto_sync_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    sync_interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=360)
+    last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_sync_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class ProblemRecord(Base):
     """Problem management record (PRB-0001) with full ITIL lifecycle & incident linkage."""
 
