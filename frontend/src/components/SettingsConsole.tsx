@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  Download,
   FolderTree,
   Gauge,
   GitBranch,
@@ -11,6 +12,8 @@ import {
   History,
   Mail,
   Network,
+  RefreshCw,
+  Rocket,
   ShieldCheck,
   Star,
   Terminal,
@@ -98,6 +101,15 @@ export function SettingsConsole({
   const [cmdbMsg, setCmdbMsg] = useState<string | null>(null);
   const [maintOut, setMaintOut] = useState("");
   const [maintRunning, setMaintRunning] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<{
+    current_commit: string;
+    branch: string;
+    commits_behind: number;
+    update_available: boolean;
+    error?: string;
+  } | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [exportingAc, setExportingAc] = useState(false);
 
   const handleSaveCmdb = async () => {
     setCmdbMsg(null);
@@ -120,6 +132,58 @@ export function SettingsConsole({
       setCmdbMsg("Tipos de activos CMDB (Red y Licencias) y configuración Oracle ERP aplicados.");
     } catch (e) {
       setCmdbMsg(e instanceof Error ? e.message : "Error guardando CMDB/ERP");
+    }
+  };
+
+  const checkUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await apiFetch<{
+        current_commit: string;
+        branch: string;
+        commits_behind: number;
+        update_available: boolean;
+        error?: string;
+      }>("/api/v1/system/maintenance/update-status", token);
+      setUpdateInfo(res);
+    } catch (e) {
+      setMaintOut(e instanceof Error ? e.message : "No se pudo verificar actualizaciones");
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const downloadAutoconfig = async (includeSecrets: boolean) => {
+    setExportingAc(true);
+    try {
+      const res = await fetch(
+        `/api/v1/system/maintenance/autoconfig/export?include_secrets=${includeSecrets ? "true" : "false"}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || "No se pudo exportar la autoconfiguración");
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = includeSecrets
+        ? "servicedelivery-autoconfig-completo.json"
+        : "servicedelivery-autoconfig-plantilla.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+      setMaintOut(
+        `Archivo de autoconfiguración (${
+          includeSecrets ? "completo con credenciales para reinstalación" : "plantilla sin secretos"
+        }) descargado correctamente.`
+      );
+    } catch (e) {
+      setMaintOut(e instanceof Error ? e.message : "Error exportando autoconfiguración");
+    } finally {
+      setExportingAc(false);
     }
   };
 
@@ -348,17 +412,86 @@ export function SettingsConsole({
                   </div>
                 </div>
 
+                {/* Self-Sufficient Auto-Upgrade & Autoconfig Export Card */}
+                <div className="space-y-3 rounded-2xl border border-violet-200 bg-violet-50/40 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-semibold text-violet-950">
+                        Actualización Autosuficiente de Componentes y Autoconfiguración
+                      </p>
+                      <p className="mt-0.5 text-[11px] text-slate-600">
+                        Actualiza automáticamente código Git, Python/cryptography, Sidecar, Node/Frontend,
+                        systemd, sudoers, migraciones Alembic y manuales KB nuevos, con respaldo previo y
+                        rollback automático.
+                      </p>
+                    </div>
+                    {updateInfo && (
+                      <span
+                        className={`rounded-full px-3 py-1 text-[11px] font-semibold ${
+                          updateInfo.update_available
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        {updateInfo.update_available
+                          ? `${updateInfo.commits_behind} actualización(es) disponible(s)`
+                          : `Al día (${updateInfo.current_commit})`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={maintRunning}
+                      onClick={() => runMaintenance("full_upgrade")}
+                      className="gradient-primary flex cursor-pointer items-center gap-1.5 rounded-full px-5 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      <Rocket className="h-3.5 w-3.5" />
+                      {maintRunning ? "Actualizando componentes..." : "Actualización Completa Autosuficiente"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={checkingUpdate || maintRunning}
+                      onClick={checkUpdates}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-full border border-violet-200 bg-white px-4 py-2 text-xs font-semibold text-violet-800 hover:bg-violet-50 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+                      Verificar actualizaciones
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingAc}
+                      onClick={() => downloadAutoconfig(true)}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      title="Incluye FQDN, SSL DNS, AD, Correo, SLA y SSO para reinstalar Rocky Linux 10 desde cero"
+                    >
+                      <Download className="h-3.5 w-3.5 text-violet-600" />
+                      Exportar Autoconfiguración (Completa)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingAc}
+                      onClick={() => downloadAutoconfig(false)}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5 text-slate-400" />
+                      Exportar Plantilla (Sin Secretos)
+                    </button>
+                  </div>
+                </div>
+
                 <p className="text-xs text-slate-500">
-                  Operaciones administrativas seguras ejecutadas en el servidor. Requieren rol
+                  Operaciones administrativas individuales en el servidor. Requieren rol
                   Administrador Global.
                 </p>
                 <div className="flex flex-wrap gap-2">
                   {[
                     { action: "git_status", label: "Estado Git" },
-                    { action: "git_pull", label: "Actualizar Código (git pull)" },
+                    { action: "git_pull", label: "Solo git pull" },
                     { action: "db_migrate", label: "Aplicar Migraciones (alembic)" },
                     { action: "db_backup", label: "Respaldar Base de Datos" },
                     { action: "restart_api", label: "Reiniciar Servicio API" },
+                    { action: "restart_scheduler", label: "Reiniciar Scheduler" },
                   ].map((b) => (
                     <button
                       key={b.action}

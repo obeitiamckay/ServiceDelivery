@@ -149,7 +149,13 @@ def test_live_per_ticket_kpis_and_12_kb_manuals_seed_edit_regenerate(db):
     assert "ticket.assigned" in ev_types
     assert all(ev.get("event_label") for ev in body["timeline"])
 
-    # 2. Bloque 3: Seed 12 KB manuals (11 internal + 1 public)
+    # 2. Bloque 3: Seed all editable Spanish KB manuals (internal + 1 public)
+    from app.services.kb_manuals_seeder import SYSTEM_KB_MANUALS
+
+    expected_total = len(SYSTEM_KB_MANUALS)
+    expected_internal = sum(1 for m in SYSTEM_KB_MANUALS if m["visibility"] == "internal")
+    expected_public = sum(1 for m in SYSTEM_KB_MANUALS if m["visibility"] == "public")
+
     seed_resp = client.post(
         f"/api/v1/catalogs/{cat_id}/kb/manuals/seed",
         headers=admin_hdr,
@@ -157,10 +163,10 @@ def test_live_per_ticket_kpis_and_12_kb_manuals_seed_edit_regenerate(db):
     )
     assert seed_resp.status_code == 200
     sd = seed_resp.json()
-    assert sd["total_manuals"] == 12
-    assert sd["internal_count"] == 11
-    assert sd["public_count"] == 1
-    assert sd["created"] == 12
+    assert sd["total_manuals"] == expected_total
+    assert sd["internal_count"] == expected_internal
+    assert sd["public_count"] == expected_public
+    assert sd["created"] == expected_total
     assert sd["updated"] == 0
 
     # End user sees ONLY the 1 public manual in portal KB
@@ -170,11 +176,11 @@ def test_live_per_ticket_kpis_and_12_kb_manuals_seed_edit_regenerate(db):
     assert end_kb[0]["visibility"] == "public"
     assert "Usuarios Finales" in end_kb[0]["title"]
 
-    # Admin sees all 12 manuals
+    # Admin sees all manuals
     admin_kb = client.get(f"/api/v1/catalogs/{cat_id}/kb/articles", headers=admin_hdr).json()
-    assert len(admin_kb) == 12
+    assert len(admin_kb) == expected_total
 
-    # Edit one manual -> seed(overwrite=False) preserves edits -> seed(overwrite=True) regenerates all 12
+    # Edit one manual -> seed(overwrite=False) preserves edits -> seed(overwrite=True) regenerates all
     target_id = admin_kb[0]["id"]
     edited = client.patch(
         f"/api/v1/kb/articles/{target_id}",
@@ -190,7 +196,7 @@ def test_live_per_ticket_kpis_and_12_kb_manuals_seed_edit_regenerate(db):
         json={"overwrite": False},
     ).json()
     assert seed_keep["created"] == 0
-    assert seed_keep["skipped"] == 12
+    assert seed_keep["skipped"] == expected_total
     assert client.get(f"/api/v1/kb/articles/{target_id}", headers=admin_hdr).json()["title"] == "Título personalizado por admin"
 
     # Also add a custom user article and verify overwrite=True never deletes or overwrites it
@@ -209,6 +215,6 @@ def test_live_per_ticket_kpis_and_12_kb_manuals_seed_edit_regenerate(db):
         headers=admin_hdr,
         json={"overwrite": True},
     ).json()
-    assert seed_regen["updated"] == 12
+    assert seed_regen["updated"] == expected_total
     assert client.get(f"/api/v1/kb/articles/{target_id}", headers=admin_hdr).json()["title"] != "Título personalizado por admin"
     assert client.get(f"/api/v1/kb/articles/{custom['id']}", headers=admin_hdr).status_code == 200

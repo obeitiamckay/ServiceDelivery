@@ -183,6 +183,12 @@ Gestionar múltiples acuerdos de nivel de servicio (SLA) con relojes independien
    - **Jerárquico:** notifica a un supervisor o gerente por correo y alerta interna ante riesgo o vencimiento de SLA.
 4. **Escalamiento manual:**
    - Desde cualquier ticket (pestaña **Detalles y Triage → Escalar Ticket**), un agente puede escalar funcional o jerárquicamente registrando el motivo en el historial.
+5. **Configuración manual de SLA directamente en un ticket:**
+   - Dentro de **Cola de Tickets → Detalles y Triage → Configuración Manual de SLA del Ticket**, los agentes, supervisores y administradores pueden:
+     - Cambiar la **Política SLA** asignada al ticket (precargando automáticamente sus metas de Respuesta y Resolución para la prioridad actual).
+     - Ajustar manualmente **SLA de Respuesta (min)**, **SLA de Resolución (min)**, **Calendario (`Horario laboral 7.5 h/día` vs `24×7`)** y **Alerta naranja (%)**.
+     - Registrar el **Motivo del ajuste manual**, que queda auditado en la pestaña **Historial** (`SLA configurado manualmente`) y recalcula al instante los KPIs en vivo (`Carga Neta = SLA − T. Asignación`).
+   - Los usuarios finales nunca pueden modificar el SLA (el servidor devuelve HTTP 403).
 """,
     },
     {
@@ -260,65 +266,91 @@ Mantener un único punto de verdad entre la taxonomía interna de TI (Categoría
         "slug": "08_correo_smtp_imap",
         "visibility": "internal",
         "category_name": "Manuales de Configuración",
-        "title": "08. Correo Bidireccional SMTP/IMAP y Plantillas de Notificación",
-        "summary": "Cómo configurar correo saliente SMTP, buzón entrante IMAP (correo → ticket), probar la conexión y personalizar plantillas de notificación en español.",
-        "tags": ["manual", "correo", "smtp", "imap", "plantillas", "notificaciones"],
-        "content": """# 08. Correo Bidireccional SMTP/IMAP y Plantillas de Notificación
+        "title": "08. Correo Bidireccional (SMTP Relay, Microsoft 365 Graph OAuth2 / IMAP) y Plantillas",
+        "summary": "Guía paso a paso para configurar correo saliente SMTP (o Relay interno), lectura automática de buzón Microsoft 365 Exchange Online vía Graph API (OAuth2) o IMAP SSL, y plantillas en español.",
+        "tags": ["manual", "correo", "smtp", "relay", "m365", "graph", "oauth2", "imap", "plantillas"],
+        "content": """# 08. Correo Bidireccional (SMTP Relay, Microsoft 365 Graph OAuth2 / IMAP) y Plantillas
 
 ## Propósito
-Automatizar las notificaciones por correo (creación de ticket, aprobaciones del Manager con 1 clic, advertencias SLA, cierre y encuestas CSAT) y permitir que los correos recibidos en el buzón de soporte generen o actualicen tickets automáticamente.
+Automatizar las notificaciones salientes (creación de ticket, aprobaciones del Manager con 1 clic, advertencias SLA, cierre y encuestas CSAT) y leer automáticamente un buzón corporativo (Microsoft 365 Exchange Online o IMAP) para convertir correos en tickets y respuestas en comentarios.
 
 ## Ruta en la aplicación
 **Administración → Correo y Plantillas**
 
-## Paso a paso
-1. **Configurar canal SMTP (saliente):**
-   - Ingresa **Servidor SMTP**, **Puerto** (`587` STARTTLS o `25` relay interno), **Usuario**, **Contraseña** y **Correo remitente** (ej. `servicedesk@mayszl.com`).
-   - Usa el botón **Probar SMTP** para verificar conectividad antes de guardar.
-2. **Configurar canal IMAP (entrante: buzón → ticket):**
-   - Ingresa **Servidor IMAP**, **Puerto** (`993` SSL), **Usuario**, **Contraseña** y **Carpeta** (`INBOX`).
-   - Pulsa **Probar IMAP** para confirmar lectura del buzón.
-   - Si un correo entrante contiene `[INC-0001]` o `[SOL-0001]` en el asunto, se añade como comentario al ticket existente; de lo contrario crea un ticket nuevo.
-3. **Personalizar plantillas en español:**
-   - Selecciona cada plantilla (*Ticket creado, Aprobación de Manager, Advertencia SLA, Resolución y cierre, Encuesta CSAT*).
-   - Edita el **Asunto** y el **Cuerpo** usando variables dinámicas como `{{ticket_number}}`, `{{requester_name}}`, `{{approve_url}}`, `{{organization_name}}`.
-   - Guarda los cambios; aplican de inmediato sin reiniciar el servidor.
-4. **Verificación del servicio programado:**
-   - El temporizador `servicedelivery-scheduler.timer` procesa la cola saliente (`email_outbox`) y el sondeo IMAP automáticamente en segundo plano.
+## Parte 1 — Correo saliente (SMTP / Relay interno)
+1. Haz clic en **Editar** sobre un canal existente o completa el formulario **SMTP Saliente**:
+   - **Relay interno (ej. IIS SMTP):** servidor `maysvmsmtp01.mayszl.mayszl.com`, puerto `225` (o `25`), **STARTTLS desmarcado**, usuario/contraseña en blanco y remitente autorizado (ej. `hdesk1@mayszl.com`).
+   - **SMTP autenticado:** puerto `587`, **Usar STARTTLS** marcado, usuario y contraseña.
+2. Pulsa **Probar conexión** para validar conectividad SMTP antes de guardar.
+
+## Parte 2 — Buzón entrante en Microsoft 365 Exchange Online (Graph API / OAuth2 — Recomendado)
+Microsoft deshabilitó la autenticación básica (usuario/clave) para IMAP en Exchange Online. ServiceDelivery se conecta de forma nativa mediante **Autenticación Moderna (OAuth2 / Microsoft Graph API)** sin necesidad de guardar la contraseña del buzón:
+1. En **Microsoft Entra ID** (`https://entra.microsoft.com`) → **App registrations → New registration**:
+   - Nombre sugerido: `ServiceDelivery-Mail-MaysZL` (Single tenant, sin Redirect URI para correo).
+   - Copia el **Directory (tenant) ID** (**Tenant ID**) y el **Application (client) ID** (**Client ID**).
+2. En **Certificates & secrets → Client secrets → + New client secret**:
+   - Crea un secreto (ej. 24 meses) y copia inmediatamente la columna **Value** *(no el Secret ID)*.
+3. En **API permissions → + Add a permission → Microsoft Graph → Application permissions** *(importante: tipo **Application**, no Delegated)*:
+   - Agrega **`Mail.ReadWrite`** y pulsa **Grant admin consent** hasta ver el check verde ✅.
+4. En ServiceDelivery (**Administración → Correo y Plantillas → Editar canal**):
+   - En **Buzón Entrante**, selecciona **Microsoft 365 (Graph API / OAuth2)**.
+   - Ingresa **Buzón M365** (ej. `hdesk1@mayszl.com`), **Carpeta** (`INBOX`), **Tenant ID**, **Client ID** y **Client Secret (Value)**.
+   - Haz clic en **Probar conexión** (mostrará `OK` junto a los correos sin leer/totales del buzón) y luego en **Actualizar canal**.
+   - Puedes probar una lectura inmediata con el botón **Leer buzón**; el worker `servicedelivery-scheduler.timer` lo consultará automáticamente cada minuto.
+
+## Parte 3 — Reglas de procesamiento y seguridad de correo entrante
+- Si el asunto incluye `[INC-0001]` o `[SOL-0001]`, el mensaje se adjunta como comentario público y, si el ticket estaba en *Espera Usuario*, lo reanuda automáticamente a *En Progreso*.
+- Si no tiene referencia, crea un incidente nuevo en el catálogo del canal y marca el correo como leído.
+- Se ignoran respuestas automáticas (`Auto-Submitted`, `X-Auto-Response-Suppress`) y correos del propio buzón para prevenir bucles.
+- Los adjuntos entrantes se filtran automáticamente con la **Política de Seguridad de Adjuntos** (bloqueando ejecutables/scripts peligrosos).
+
+## Parte 4 — Plantillas de notificación en español
+- Selecciona cualquier plantilla (*Ticket creado, Aprobación de Manager, Advertencia SLA, Resolución y cierre, Encuesta CSAT*), edita **Asunto** y **Cuerpo** con variables como `{{ticket_number}}`, `{{requester_name}}`, `{{approve_url}}`, `{{organization_name}}` y guarda sin reiniciar.
 """,
     },
     {
         "slug": "09_integracion_ad_ldap",
         "visibility": "internal",
         "category_name": "Manuales de Configuración",
-        "title": "09. Integración Active Directory / LDAP (Solo Lectura, Roles y SG.ServiceDesk)",
-        "summary": "Cómo conectar Active Directory en solo lectura, sincronizar atributos corporativos (departamento, teléfono IP, manager, oficina, PC/IP), mapear roles y restringir acceso con SG.ServiceDesk.",
-        "tags": ["manual", "ad", "ldap", "seguridad", "grupos", "sg.servicedesk"],
-        "content": """# 09. Integración Active Directory / LDAP (Solo Lectura, Roles y SG.ServiceDesk)
+        "title": "09. Integración Active Directory / LDAP y SSO Microsoft Entra ID (Sin Contraseña)",
+        "summary": "Cómo conectar Active Directory en solo lectura (atributos, roles, SG.ServiceDesk) y habilitar SSO automático con Microsoft Entra ID para que los usuarios entren en Edge directo al Catálogo sin contraseña.",
+        "tags": ["manual", "ad", "ldap", "sso", "entra_id", "oidc", "seguridad", "sg.servicedesk"],
+        "content": """# 09. Integración Active Directory / LDAP y SSO Microsoft Entra ID (Sin Contraseña)
 
 ## Propósito
-Autenticar usuarios por UPN (`usuario@mayszl.com`), enriquecer automáticamente tickets y reportes con atributos corporativos de Active Directory y controlar accesos y roles exclusivamente mediante Grupos de Seguridad de AD en modo **solo lectura**.
+Combinar **Active Directory local (solo lectura)** para autorización granular por Grupos de Seguridad y enriquecimiento de datos corporativos con **Inicio de Sesión Único (SSO) de Microsoft Entra ID**, logrando que los usuarios finales abran `https://service.mayszl.com` en Edge y entren directo al **Catálogo de Servicios** sin escribir contraseña.
 
 ## Ruta en la aplicación
 **Administración → Directorio AD/LDAP**
 
-## Paso a paso
+## Parte 1 — Active Directory / LDAP (Solo Lectura)
 1. **Registrar y probar el dominio AD:**
    - Ingresa el nombre del dominio (ej. `mayszl.mayszl.com`) y la IP del Controlador de Dominio (ej. `10.10.105.141`).
-   - Usa **Autodescubrir Base DN** para detectar automáticamente `DC=mayszl,DC=mayszl,DC=com`.
-   - Ingresa la cuenta de servicio de **solo lectura** (`Bind DN` y contraseña; nunca se muestran ni exponen en la interfaz) y pulsa **Probar conexión**.
-2. **Restringir el acceso al Portal y creación de tickets (`SG.ServiceDesk`):**
-   - En la sección **Grupos de Seguridad AD**, busca **`SG.ServiceDesk`**, selecciónalo y haz clic en **"Usar como Acceso al Portal"**.
-   - A partir de ese momento, solo los usuarios que pertenezcan a `SG.ServiceDesk` (o a un grupo de soporte/admin mapeado, soportando grupos anidados) podrán iniciar sesión, ver el catálogo o crear tickets. Quien no pertenezca recibirá acceso denegado (HTTP 403).
+   - Usa **Auto-descubrir y conectar AD** con una cuenta de servicio de **solo lectura** (la contraseña nunca se muestra en pantalla).
+2. **Restringir el acceso al Portal (`SG.ServiceDesk`):**
+   - Busca **`SG.ServiceDesk`** en **Grupos de Seguridad AD** y pulsa **"Usar como Acceso al Portal"**.
+   - Solo los miembros de `SG.ServiceDesk` (incluyendo grupos anidados) o de un grupo operativo/admin mapeado podrán acceder al catálogo o crear tickets.
 3. **Mapear Grupos de Seguridad AD a Roles ITSM:**
-   - Busca tus grupos de TI (ej. `SG.ITSM`) y vincula:
-     - `SG.ITSM.Admin` → **Administrador Global**
-     - `SG.ITSM.Supervisores` → **Supervisor**
-     - `SG.ITSM.Agentes` → **Técnico / Agente**
+   - `SG.ITSM.Admin` → **Administrador Global**
+   - `SG.ITSM.Supervisores` → **Supervisor**
+   - `SG.ITSM.Agentes` → **Técnico / Agente**
 4. **Sincronizar dominio (Solo Lectura):**
-   - Haz clic en **Sincronizar** sobre el dominio activo.
-   - Se importan en solo lectura: **Correo (`mail`), Departamento (`department`), Oficina (`physicalDeliveryOfficeName`), Teléfono IP (`ipPhone`/`telephoneNumber`), Manager (`manager`), y Equipos/PC (`dNSHostName`, `managedBy`, IP)**.
-   - Estos datos aparecen automáticamente en el detalle de cada ticket (**Datos del Solicitante**) y están disponibles como dimensiones en **Reportes a Medida**.
+   - Importa: **Correo, Departamento, Oficina, Teléfono IP, Manager y Equipos/PC + IP**, visibles en cada ticket y disponibles en **Reportes a Medida**.
+
+## Parte 2 — SSO Sin Contraseña con Microsoft Entra ID (OpenID Connect)
+1. En **Microsoft Entra ID** (`https://entra.microsoft.com`) abre tu App Registration (puedes **reutilizar la misma app** del buzón M365, ej. `ServiceDelivery-Mail-MaysZL`):
+   - Ve a **Manage → Authentication → + Add a platform → Web**.
+   - Agrega como **Redirect URI** exactamente:
+     `https://<tu-fqdn>/api/v1/auth/sso/entra/callback` *(ej. `https://service.mayszl.com/api/v1/auth/sso/entra/callback`)*.
+   - Haz clic en **Configure**.
+2. En ServiceDelivery (**Administración → Directorio AD/LDAP → Inicio de Sesión Único SSO**):
+   - Marca **"Reutilizar automáticamente credenciales del canal Correo Microsoft 365"** (o ingresa manualmente `Tenant ID`, `Client ID` y `Client Secret`).
+   - Haz clic en **Probar Entra ID** para confirmar que el inquilino y las credenciales son válidas.
+   - Activa **Habilitar SSO Entra ID**, **Auto-redirigir sin pantalla de login** y selecciona **Usuario final entra a: Catálogo de Servicios**.
+   - Mantén marcado **Permitir respaldo usuario/clave (`?local=1`)** y pulsa **Guardar SSO**.
+3. **Comportamiento en Edge / Windows:**
+   - Al abrir `https://service.mayszl.com`, Edge autentica automáticamente con la sesión de Microsoft 365 del usuario, ServiceDelivery verifica la firma criptográfica `RS256` vía JWKS de Microsoft, valida membresía en `SG.ServiceDesk` y roles AD en solo lectura, y abre directamente el **Catálogo de Servicios** (usuarios finales) o el **Resumen Operativo** (agentes/admin).
+   - **Acceso local de emergencia:** siempre disponible en `https://service.mayszl.com/?local=1`.
 """,
     },
     {
@@ -388,6 +420,59 @@ Conserva las 4 pestañas operativas (*Operación y SLA*, *Equipos y Agentes*, *P
 3. Activa las **Métricas** deseadas (*Total, Abiertos, Resueltos, Carga h/%, SLA Respuesta %, SLA Resolución %, MTTR h, Reaperturas, CSAT*).
 4. Aplica filtros (fechas locales, departamento AD, manager AD, cola, agente, categoría, equipo/PC) y pulsa **Ejecutar Reporte**.
 5. Usa **Guardar plantilla** para reutilizar el reporte, **Excel / PDF** para descargarlo (el Excel incluye una hoja de detalle completo con atributos AD) o **Programar correo** para enviarlo periódica y automáticamente con los mismos filtros.
+""",
+    },
+    {
+        "slug": "12_instalacion_autoconfig_actualizacion",
+        "visibility": "internal",
+        "category_name": "Manuales de Configuración",
+        "title": "12. Instalación Limpia en Rocky Linux 10, Autoconfiguración y Actualización Autosuficiente",
+        "summary": "Cómo exportar un archivo de autoconfiguración completa, reinstalar ServiceDelivery desde cero en un snapshot limpio de Rocky Linux 10 en un solo comando y ejecutar actualizaciones autosuficientes con rollback.",
+        "tags": ["manual", "rocky10", "instalacion", "autoconfig", "actualizacion", "ssl", "backup"],
+        "content": """# 12. Instalación Limpia en Rocky Linux 10, Autoconfiguración y Actualización Autosuficiente
+
+## Propósito
+Garantizar que ServiceDelivery sea 100% repetible y autosuficiente: reinstalable desde cero en un servidor Rocky Linux 10 limpio sin parches manuales, y capaz de actualizar todos sus componentes (código, dependencias Python/Node, migraciones, servicios systemd, Nginx y manuales KB) con respaldo y rollback automáticos.
+
+## 1. Exportar archivo de autoconfiguración (`servicedelivery-autoconfig.json`)
+El archivo de autoconfiguración captura toda la parametrización operativa (FQDN, SSL DNS-01 Cloudflare, organización, horario 7.5 h, estados, transiciones, matriz, políticas SLA, escalamientos, grupos/colas AD, categorías/catálogo, canal SMTP + Microsoft 365 Graph OAuth2, plantillas, AD/LDAP + `SG.ServiceDesk`, SSO Microsoft Entra ID, usuarios admin locales y regeneración de manuales KB):
+- **Desde la consola del servidor (incluye secretos con permisos `600`):**
+  ```bash
+  set -a; source /etc/servicedelivery/servicedelivery.env; set +a
+  cd /opt/servicedelivery/backend
+  /opt/servicedelivery/venv/bin/python -m app.cli.autoconfig export \\
+    -o /var/lib/servicedelivery/backups/servicedelivery-autoconfig.json \\
+    --le-email infraestructura@mayszl.com
+  ```
+- **Desde la interfaz web (solo Administrador Global):**
+  Ve a **Administración → Mantenimiento Servidor** y utiliza los botones **Descargar Autoconfiguración** (plantilla sanitizada o respaldo completo para reinstalación).
+- **Seguridad:** Guarda este archivo en un lugar seguro fuera de Git (`chmod 600`); `.gitignore` bloquea automáticamente cualquier archivo `*autoconfig*.json`.
+
+## 2. Reinstalación limpia desde cero en Rocky Linux 10 (1 solo comando)
+Sobre un servidor o snapshot limpio de Rocky Linux 10, copia `servicedelivery-autoconfig.json` y ejecuta:
+```bash
+curl -fsSL https://raw.githubusercontent.com/obeitiamckay/ServiceDelivery/main/deploy/rocky10/scripts/install-rocky10.sh -o install-rocky10.sh
+sudo bash install-rocky10.sh --autoconfig /ruta/servicedelivery-autoconfig.json
+```
+El instalador ejecuta automáticamente:
+1. Instalación de PostgreSQL, Python 3.12 (`PyJWT[crypto]`, `cryptography`, `ldap3`, `httpx`, `openpyxl`, `reportlab`), Node.js 22, Nginx y SELinux/firewall.
+2. Emisión automática del certificado **Let's Encrypt gratuito y autorenovable** por DNS-01 (Cloudflare) con temporizador `servicedelivery-ssl-renew.timer`.
+3. Migraciones de base de datos (`alembic upgrade head`) y compilación del frontend React/Vite.
+4. Importación idempotente de toda tu configuración (`autoconfig import --sync-ad`), sincronización inicial de AD y carga de manuales KB.
+
+## 3. Actualización autosuficiente de todos los componentes
+Para actualizar una instalación existente sin tocar nada manualmente:
+- **Desde la aplicación:** **Administración → Mantenimiento Servidor → Actualización Completa Autosuficiente** (también disponible en el Sidecar `:5000`).
+- **Desde SSH:** `sudo bash /opt/servicedelivery/scripts/upgrade-rocky10.sh`
+- **Qué realiza automáticamente:**
+  1. Respaldo preventivo completo de PostgreSQL (`backup-db.sh`).
+  2. Descarga de la última versión desde Git (`git pull --ff-only`).
+  3. Verificación/autoinstalación de Node.js 22 si hace falta.
+  4. Sincronización de scripts, unidades `systemd` (`daemon-reload`), `sudoers` (validado con `visudo -cf`) y Sidecar.
+  5. Actualización de `pip`, dependencias Python (backend + sidecar) y prueba de imports críticos (incluyendo `cryptography`).
+  6. Instalación de paquetes npm y compilación del frontend (`npm run build`) con contexto SELinux.
+  7. Migraciones de base de datos (`alembic upgrade head`) y carga de manuales KB nuevos sin borrar personalizaciones.
+  8. Reinicio ordenado de todos los servicios y verificación de salud HTTP/HTTPS (con rollback automático si ocurre un fallo).
 """,
     },
     {

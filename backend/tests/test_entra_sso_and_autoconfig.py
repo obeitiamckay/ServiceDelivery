@@ -260,11 +260,14 @@ def test_autoconfig_export_clean_reinstall_import_and_idempotency(db):
     assert db.scalar(select(func.count()).select_from(User)) == 0
 
     # Import autoconfig on clean DB
+    from app.services.kb_manuals_seeder import SYSTEM_KB_MANUALS
+
+    expected_kb = len(SYSTEM_KB_MANUALS)
     imp1 = import_autoconfig(db, exported, run_ad_sync=False)
     assert imp1["catalogs_imported"] == 1
     assert imp1["email_channels_imported"] == 1
     assert imp1["ad_domains_imported"] == 1
-    assert imp1["kb_manuals_seeded"] == 12
+    assert imp1["kb_manuals_seeded"] == expected_kb
 
     # Verify restored state
     restored_sys = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
@@ -282,7 +285,7 @@ def test_autoconfig_export_clean_reinstall_import_and_idempotency(db):
     assert restored_ch.inbound_protocol == "m365_graph"
     assert restored_ch.oauth_client_secret == "m365-mail-secret"
 
-    assert db.scalar(select(func.count()).select_from(KbArticle)) == 12
+    assert db.scalar(select(func.count()).select_from(KbArticle)) == expected_kb
 
     # Verify local admin login still works after clean restore!
     login_after = client.post(

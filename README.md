@@ -90,7 +90,20 @@ El instalador todo-en-uno ([install-rocky10.sh](deploy/rocky10/scripts/install-r
 - **Validaciones previas (preflight):** usuario `root`, disco libre ≥ 2 GB, puertos `80`/`443` (neutraliza Apache `httpd` si compite), conectividad HTTPS y registro completo en `/var/log/servicedelivery/install_*.log`.
 - **Detección dinámica de versiones:** Python ≥ 3.12 (3.12 / 3.13 / 3.14), PostgreSQL nativo o PGDG (16 / 17 / 18+ con `pg_hba.conf` en `scram-sha-256` verificado por TCP) y Node.js ≥ 20 (con descarga automática de Node 22 LTS y symlinks en `/usr/local/bin` si falta o falla `c-ares`).
 - **Nginx sin conflictos:** desactiva automáticamente el bloque `server` por defecto de `/etc/nginx/nginx.conf`, genera certificado TLS con SAN y valida con `nginx -t`.
-- **Servicios, seguridad y prueba automática:** aplica todas las migraciones Alembic (`0001` → `0020`), valida `sudoers` con `visudo -cf`, configura SELinux persistente (`semanage`/`restorecon`), `firewalld`, `crond`, arranca API + Scheduler + Sidecar + Nginx y ejecuta **smoke tests automáticos** (`/api/v1/health`, HTTPS SPA y `backup-db.sh`).
+- **Servicios, seguridad y prueba automática:** aplica todas las migraciones Alembic (`0001` → `0024`), instala `PyJWT[crypto]` (`cryptography`) para SSO RS256, valida `sudoers` con `visudo -cf`, configura SELinux persistente (`semanage`/`restorecon`), `firewalld`, `crond`, arranca API + Scheduler + Sidecar + Nginx y ejecuta **smoke tests automáticos** (`/api/v1/health`, HTTPS SPA y `backup-db.sh`).
+
+### Reinstalación limpia desde cero con Autoconfiguración (`--autoconfig`)
+Para exportar toda la configuración de producción (FQDN, SSL Cloudflare DNS-01, AD/LDAP + `SG.ServiceDesk`, SSO Microsoft Entra ID, Correo SMTP Relay + Microsoft 365 Graph OAuth2, SLAs, grupos, categorías/catálogo y 13 manuales KB):
+```bash
+set -a && source /etc/servicedelivery/servicedelivery.env && set +a
+cd /opt/servicedelivery/backend
+/opt/servicedelivery/venv/bin/python -m app.cli.autoconfig export -o /var/lib/servicedelivery/backups/servicedelivery-autoconfig.json
+```
+Y para reinstalar en limpio sobre un snapshot de Rocky Linux 10 en **un solo comando**:
+```bash
+curl -fsSL https://raw.githubusercontent.com/obeitiamckay/ServiceDelivery/main/deploy/rocky10/scripts/install-rocky10.sh -o install-rocky10.sh
+sudo bash install-rocky10.sh --autoconfig /ruta/servicedelivery-autoconfig.json
+```
 
 ### Instalación 100% offline (paquete único `.tar.gz`)
 En un equipo con internet:
@@ -103,11 +116,12 @@ mkdir -p /tmp/sd-offline && tar -xzf servicedelivery-offline-rocky10.tar.gz -C /
 sudo bash /tmp/sd-offline/INSTALL_OFFLINE.sh
 ```
 
-### Actualización de versión (respaldo + pull + build + migraciones + reinicio)
+### Actualización autosuficiente de todos los componentes (UI o SSH)
+Desde la interfaz web (**Administración → Mantenimiento Servidor → Actualización Completa Autosuficiente**) o por SSH:
 ```bash
 sudo bash /opt/servicedelivery/scripts/upgrade-rocky10.sh
 ```
-El script realiza respaldo de PostgreSQL (`backup-db.sh`), actualiza el repositorio (`git pull --ff-only`), instala dependencias de backend/sidecar, compila el frontend (`npm ci && npm run build`), aplica las migraciones (`alembic upgrade head`) y reinicia `servicedelivery-api.service`, `servicedelivery-scheduler.timer` y `servicedelivery-sidecar.service` verificando salud por HTTP y HTTPS.
+El actualizador es autosuficiente: respalda PostgreSQL (`backup-db.sh`), actualiza código (`git pull --ff-only`), verifica/instala Node.js ≥ 20, sincroniza scripts, unidades `systemd` (`daemon-reload`), `sudoers` (`visudo -cf`) y Sidecar, actualiza dependencias Python (`backend` + `sidecar` + `PyJWT[crypto]`) con validación de imports, compila frontend (`npm ci || npm install && npm run build`), aplica migraciones (`alembic upgrade head`), agrega manuales KB nuevos sin borrar personalizaciones y reinicia todos los servicios con verificación de salud HTTP/HTTPS y rollback automático ante errores.
 
 ### Ejecución de pruebas en Rocky Linux 10 (en base de datos aislada)
 ```bash
