@@ -82,13 +82,12 @@ def list_assets(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
-    rows = list(
-        db.scalars(
-            select(CmdbAsset)
-            .where(CmdbAsset.catalog_id == catalog_id)
-            .order_by(CmdbAsset.name.asc())
-        )
-    )
+    rows = db.execute(
+        select(CmdbAsset, User.display_name, User.email)
+        .outerjoin(User, User.id == CmdbAsset.owner_user_id)
+        .where(CmdbAsset.catalog_id == catalog_id)
+        .order_by(CmdbAsset.purchase_date.desc().nullslast(), CmdbAsset.asset_tag.asc())
+    ).all()
     return [
         {
             "id": str(a.id),
@@ -103,9 +102,16 @@ def list_assets(
             "vendor": a.vendor,
             "location": a.location,
             "owner_user_id": str(a.owner_user_id) if a.owner_user_id else None,
-            "attributes": a.attributes,
+            "owner_name": owner_display_name,
+            "owner_email": owner_email,
+            "purchase_date": a.purchase_date.isoformat() if a.purchase_date else None,
+            "warranty_expires_at": (
+                a.warranty_expires_at.isoformat() if a.warranty_expires_at else None
+            ),
+            "notes": a.notes,
+            "attributes": a.attributes or {},
         }
-        for a in rows
+        for a, owner_display_name, owner_email in rows
     ]
 
 

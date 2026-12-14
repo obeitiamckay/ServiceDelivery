@@ -20,7 +20,7 @@ from app.db.models import CmdbAsset, CmdbAssetType, CmdbOracleDbConfig, User
 
 # Recommended editable SQL template for MaysZL ACTIVO_FIJO (2019+, active & in repair, excluding bajas)
 DEFAULT_ORACLE_SQL_TEMPLATE = """SELECT
-    'AF-' || a.no_activo AS asset_tag,
+    TO_CHAR(a.no_activo) AS asset_tag,
     TRIM(REPLACE(REPLACE(a.descripcion, CHR(10), ' '), CHR(13), ' ')) AS name,
     NVL(tc.tipo, c.descripcion) AS asset_type,
     c.descripcion AS clase,
@@ -33,9 +33,19 @@ DEFAULT_ORACLE_SQL_TEMPLATE = """SELECT
     NVL(a.ind_sol_baja, 'N') AS ind_sol_baja,
     d.descripcion AS location,
     TRIM(e.nombre || ' ' || e.apellido) AS owner_name,
+    e.e_mail AS owner_email,
+    e.username AS owner_username,
+    a.entregado AS entregado,
+    a.fecha_entregado AS fecha_entregado,
     p.nombre AS vendor,
     a.fecha_compra AS purchase_date,
     a.periodo_garantia AS warranty_months,
+    a.no_factura AS factura,
+    a.referencias AS referencias,
+    a.costo AS costo,
+    a.no_activo_padre AS activo_padre,
+    NVL(rep.reparaciones_count, 0) AS reparaciones_count,
+    rep.ultima_reparacion_fecha AS ultima_reparacion_fecha,
     TO_CHAR(a.no_activo) AS erp_external_id,
     a.observaciones AS notes
 FROM ACTIVO_FIJO.AF_ACTIVO a
@@ -49,6 +59,12 @@ LEFT JOIN MAYS.EMPLEADO e
        ON e.no_cia = a.no_cia AND e.co_empleado = NVL(a.co_empleado_entregado, a.co_empleado)
 LEFT JOIN ACTIVO_FIJO.AF_PROVEEDOR p
        ON TO_CHAR(p.no_prove) = TO_CHAR(a.co_proveedor)
+LEFT JOIN (
+    SELECT no_cia, no_activo, COUNT(*) AS reparaciones_count, MAX(fecha_ingreso) AS ultima_reparacion_fecha
+    FROM ACTIVO_FIJO.AF_REPARACION
+    GROUP BY no_cia, no_activo
+) rep
+       ON rep.no_cia = a.no_cia AND rep.no_activo = a.no_activo
 WHERE a.co_clase IN (5, 11, 13, 21)
   AND a.fecha_compra >= DATE '2019-01-01'
   AND a.estado IN ('A', 'R')
@@ -64,6 +80,8 @@ DEFAULT_ORACLE_COLUMN_MAPPING: dict[str, str] = {
     "location": "LOCATION",
     "vendor": "VENDOR",
     "owner_name": "OWNER_NAME",
+    "owner_email": "OWNER_EMAIL",
+    "owner_username": "OWNER_USERNAME",
     "purchase_date": "PURCHASE_DATE",
     "warranty_months": "WARRANTY_MONTHS",
     "erp_external_id": "ERP_EXTERNAL_ID",
@@ -172,17 +190,28 @@ def _ensure_asset_type(
     return code
 
 
-def _build_user_lookup(db: Session) -> tuple[dict[str, uuid.UUID], dict[str, uuid.UUID]]:
+def _build_user_lookup(
+    db: Session,
+) -> tuple[dict[str, uuid.UUID], dict[str, uuid.UUID], dict[str, uuid.UUID]]:
     by_email: dict[str, uuid.UUID] = {}
+    by_username: dict[str, uuid.UUID] = {}
     by_name: dict[str, uuid.UUID] = {}
     for u in db.scalars(select(User).where(User.is_active.is_(True))):
         if u.email:
-            by_email[u.email.strip().lower()] = u.id
+            em = u.email.strip().lower()
+            by_email[em] = u.id
+            if "@" in em:
+                by_username.setdefault(em.split("@", 1)[0], u.id)
         if u.upn:
-            by_email[u.upn.strip().lower()] = u.id
+            up = u.upn.strip().lower()
+            by_email[up] = u.id
+            if "@" in up:
+                by_username.setdefault(up.split("@", 1)[0], u.id)
+        if u.username:
+            by_username[u.username.strip().lower()] = u.id
         if u.display_name:
             by_name[_normalize_name(u.display_name)] = u.id
-    return by_email, by_name
+    return by_email, by_username, by_name
 
 
 def _serialize_cell(val: Any) -> Any:
@@ -274,7 +303,7 @@ class OracleCmdbService:
                 select(CmdbAssetType).where(CmdbAssetType.catalog_id == cfg.catalog_id)
             )
         }
-        by_email, by_name = _build_user_lookup(db)
+        by_email, by_username, by_name = _build_user_lookup(db)
 
         created = 0
         updated = 0
@@ -299,10 +328,13 @@ class OracleCmdbService:
                     (v or "").strip().upper() for v in mapping.values() if v
                 }
 
-                # Preload existing assets by asset_tag for fast upsert
-                existing_assets = {
-                    a.asset_tag: a
-                    for a in db.scalars(select(CmdbAsset))
+                # Preload existing assets by asset_tag and erp_external_id for idempotent upsert
+                all_existing = list(db.scalars(select(CmdbAsset)))
+                existing_assets = {a.asset_tag: a for a in all_existing}
+                existing_by_erp = {
+                    (str(a.catalog_id), a.erp_external_id): a
+                    for a in all_existing
+                    if a.erp_external_id
                 }
 
                 for row in cur.fetchall():
@@ -343,16 +375,29 @@ class OracleCmdbService:
                             pass
 
                     owner_raw = str(_get(row, "owner_name") or "").strip()
-                    owner_id = (
-                        by_email.get(owner_raw.lower())
-                        or by_name.get(_normalize_name(owner_raw))
-                        if owner_raw
-                        else None
-                    )
+                    owner_email_raw = str(_get(row, "owner_email") or "").strip().lower()
+                    owner_user_raw = str(_get(row, "owner_username") or "").strip().lower()
+                    owner_id = None
+                    if owner_email_raw:
+                        owner_id = by_email.get(owner_email_raw)
+                        if owner_id is None and "@" in owner_email_raw:
+                            owner_id = by_username.get(owner_email_raw.split("@", 1)[0])
+                    if owner_id is None and owner_user_raw:
+                        owner_id = by_username.get(owner_user_raw)
+                    if owner_id is None and owner_raw:
+                        owner_id = (
+                            by_email.get(owner_raw.lower())
+                            or by_username.get(owner_raw.lower())
+                            or by_name.get(_normalize_name(owner_raw))
+                        )
 
                     extra_attrs: dict[str, Any] = {"source": "oracle_db", "oracle_config": cfg.name}
                     if owner_raw:
                         extra_attrs["responsable_oracle"] = owner_raw
+                    if owner_email_raw:
+                        extra_attrs["owner_email_oracle"] = owner_email_raw
+                    if owner_user_raw:
+                        extra_attrs["owner_username_oracle"] = owner_user_raw
                     for idx, cname in enumerate(raw_cols):
                         cu = cname.upper()
                         if cu in mapped_upper_cols:
@@ -361,7 +406,11 @@ class OracleCmdbService:
                         if val is not None and val != "":
                             extra_attrs[cname.lower()] = val
 
-                    asset = existing_assets.get(tag)
+                    asset = (
+                        existing_by_erp.get((str(cfg.catalog_id), erp_id))
+                        if erp_id
+                        else None
+                    ) or existing_assets.get(tag)
                     if asset is None:
                         asset = CmdbAsset(
                             catalog_id=cfg.catalog_id,
@@ -381,8 +430,15 @@ class OracleCmdbService:
                         )
                         db.add(asset)
                         existing_assets[tag] = asset
+                        if erp_id:
+                            existing_by_erp[(str(cfg.catalog_id), erp_id)] = asset
                         created += 1
                     else:
+                        if asset.asset_tag != tag and tag not in existing_assets:
+                            old_tag = asset.asset_tag
+                            asset.asset_tag = tag
+                            existing_assets.pop(old_tag, None)
+                            existing_assets[tag] = asset
                         asset.name = name
                         asset.asset_type_code = type_code
                         asset.status = norm_status
@@ -689,7 +745,7 @@ class ExcelCmdbImportService:
             )
         }
         existing_assets = {a.asset_tag: a for a in db.scalars(select(CmdbAsset))}
-        by_email, by_name = _build_user_lookup(db)
+        by_email, by_username, by_name = _build_user_lookup(db)
 
         created = 0
         updated = 0
@@ -701,6 +757,7 @@ class ExcelCmdbImportService:
             owner_raw = str(rec.get("owner_email") or "").strip()
             owner_id = (
                 by_email.get(owner_raw.lower())
+                or by_username.get(owner_raw.lower())
                 or by_name.get(_normalize_name(owner_raw))
                 if owner_raw
                 else None
@@ -768,3 +825,65 @@ class ExcelCmdbImportService:
             "error_count": len(errors),
             "errors": errors[:25],
         }
+
+    @staticmethod
+    def export_assets_bytes(rows: list[dict[str, Any]]) -> bytes:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Inventario_CMDB"
+
+        headers = [
+            "No. Activo",
+            "Equipo / Descripción",
+            "Tipo",
+            "Marca",
+            "Modelo",
+            "Serial / Service Tag",
+            "MAC / Ref. Física",
+            "Estado",
+            "Asignado a (AD)",
+            "Responsable ERP",
+            "Departamento / Ubicación",
+            "Proveedor",
+            "Fecha Compra",
+            "Fin Garantía",
+            "Factura",
+            "Reparaciones ERP",
+            "Última Reparación",
+        ]
+        header_fill = PatternFill(start_color="5B21B6", end_color="5B21B6", fill_type="solid")
+        header_font = Font(color="FFFFFF", bold=True)
+        ws.append(headers)
+        for col_idx in range(1, len(headers) + 1):
+            cell = ws.cell(row=1, column=col_idx)
+            cell.fill = header_fill
+            cell.font = header_font
+            ws.column_dimensions[cell.column_letter].width = 20
+
+        for r in rows:
+            attrs = r.get("attributes") or {}
+            ws.append(
+                [
+                    r.get("asset_tag") or "",
+                    r.get("name") or "",
+                    r.get("asset_type_code") or "",
+                    attrs.get("marca") or "",
+                    attrs.get("modelo") or "",
+                    r.get("serial_number") or "",
+                    attrs.get("mac_address") or "",
+                    r.get("status") or "",
+                    r.get("owner_name") or "",
+                    attrs.get("responsable_oracle") or attrs.get("responsable_excel") or "",
+                    r.get("location") or "",
+                    r.get("vendor") or "",
+                    (r.get("purchase_date") or "")[:10],
+                    (r.get("warranty_expires_at") or "")[:10],
+                    attrs.get("factura") or "",
+                    attrs.get("reparaciones_count") or 0,
+                    str(attrs.get("ultima_reparacion_fecha") or "")[:10],
+                ]
+            )
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()

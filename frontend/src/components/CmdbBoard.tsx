@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
   Database,
   Download,
   FileSpreadsheet,
@@ -11,8 +17,11 @@ import {
   RefreshCw,
   Search,
   Server,
+  ShieldCheck,
   Trash2,
   Upload,
+  UserCheck,
+  Wrench,
   X,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
@@ -26,17 +35,21 @@ interface AssetSummary {
   criticality: "baja" | "media" | "alta" | "critica";
   is_business_service: boolean;
   serial_number?: string | null;
+  erp_external_id?: string | null;
   vendor?: string | null;
   location?: string | null;
+  owner_user_id?: string | null;
+  owner_name?: string | null;
+  owner_email?: string | null;
+  purchase_date?: string | null;
+  warranty_expires_at?: string | null;
+  notes?: string | null;
   attributes?: Record<string, unknown> | null;
 }
 
 interface AssetDetail extends AssetSummary {
   serial_number: string | null;
-  erp_external_id?: string | null;
   owner_name: string | null;
-  purchase_date?: string | null;
-  warranty_expires_at?: string | null;
   notes: string | null;
   attributes?: Record<string, unknown>;
   outgoing_relations: Array<{
@@ -125,6 +138,17 @@ interface ExcelPreviewResult {
   }>;
 }
 
+type SortKey =
+  | "asset_tag"
+  | "name"
+  | "asset_type_code"
+  | "serial_number"
+  | "mac"
+  | "status"
+  | "assignee"
+  | "location"
+  | "purchase_date";
+
 const REL_LABELS: Record<string, string> = {
   depende_de: "Depende de",
   conecta_con: "Conecta con",
@@ -135,18 +159,25 @@ const REL_LABELS: Record<string, string> = {
 const ATTR_LABELS: Record<string, string> = {
   source: "Origen",
   oracle_config: "Conector Oracle",
-  clase: "Clase",
+  clase: "Clase ERP",
   subtipo: "Subtipo / Categoría",
   marca: "Marca",
   modelo: "Modelo",
-  mac_address: "Dirección MAC",
+  mac_address: "MAC / Ref. Física",
   ip_address: "Dirección IP",
-  responsable_oracle: "Responsable (Oracle)",
-  responsable_excel: "Responsable (Excel)",
-  ubicacion_detalle: "Ubicación Detalle",
-  valor_compra: "Valor Compra",
-  garantia_meses: "Garantía (meses)",
-  co_activo: "Código Oracle",
+  responsable_oracle: "Responsable ERP",
+  owner_email_oracle: "Correo ERP",
+  owner_username_oracle: "Usuario ERP",
+  responsable_excel: "Responsable Excel",
+  factura: "No. Factura",
+  referencias: "Referencias",
+  entregado: "Entregado (ERP)",
+  fecha_entregado: "Fecha Entrega",
+  costo: "Costo",
+  activo_padre: "No. Activo Padre",
+  reparaciones_count: "Reparaciones ERP",
+  ultima_reparacion_fecha: "Última Reparación",
+  ind_sol_baja: "Solicitud de Baja",
 };
 
 function formatDateShort(iso?: string | null): string {
@@ -156,20 +187,57 @@ function formatDateShort(iso?: string | null): string {
   return d.toLocaleDateString("es-PA", { year: "numeric", month: "short", day: "2-digit" });
 }
 
+function getWarrantyState(iso?: string | null): "valid" | "expired" | "none" {
+  if (!iso) return "none";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "none";
+  return t >= Date.now() ? "valid" : "expired";
+}
+
+function getAttrStr(a: AssetSummary, key: string): string {
+  const v = a.attributes?.[key];
+  if (v === null || v === undefined) return "";
+  return String(v).trim();
+}
+
+function getAssigneeDisplay(a: AssetSummary): string {
+  return (
+    a.owner_name ||
+    getAttrStr(a, "responsable_oracle") ||
+    getAttrStr(a, "responsable_excel") ||
+    ""
+  );
+}
+
 export function CmdbBoard({ catalogId, token }: { catalogId: string; token: string }) {
   const [tab, setTab] = useState<"assets" | "licenses">("assets");
   const [assets, setAssets] = useState<AssetSummary[]>([]);
   const [selected, setSelected] = useState<AssetDetail | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"details" | "relations" | "history">("details");
+  const [drawerLoading, setDrawerLoading] = useState(false);
+  const [copiedSerial, setCopiedSerial] = useState(false);
+
   const [licenses, setLicenses] = useState<LicenseItem[]>([]);
   const [users, setUsers] = useState<Array<{ id: string; display_name: string }>>([]);
   const [oracleConfigs, setOracleConfigs] = useState<OracleConnectorSummary[]>([]);
   const [syncingOracle, setSyncingOracle] = useState(false);
+  const [exportingExcel, setExportingExcel] = useState(false);
 
-  // Filters & progressive pagination for large inventories (1,000+ CIs)
+  // Filters, sorting & real pagination
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
-  const [visibleCount, setVisibleCount] = useState<number>(50);
+  const [locationFilter, setLocationFilter] = useState<string>("all");
+  const [yearFilter, setYearFilter] = useState<string>("all");
+  const [onlyWithMac, setOnlyWithMac] = useState(false);
+  const [warrantyFilter, setWarrantyFilter] = useState<"all" | "valid" | "expired">("all");
+  const [adFilter, setAdFilter] = useState<"all" | "linked">("all");
+  const [onlyWithRepairs, setOnlyWithRepairs] = useState(false);
+
+  const [sortKey, setSortKey] = useState<SortKey>("purchase_date");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // Bulk Excel import panel
   const [showExcelPanel, setShowExcelPanel] = useState(false);
@@ -207,11 +275,15 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
   const [error, setError] = useState<string | null>(null);
 
   const loadAssetDetail = async (id: string) => {
+    setDrawerLoading(true);
     try {
       const detail = await apiFetch<AssetDetail>(`/api/v1/cmdb/assets/${id}`, token);
       setSelected(detail);
+      setDrawerTab("details");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error cargando detalle del CI");
+    } finally {
+      setDrawerLoading(false);
     }
   };
 
@@ -227,8 +299,6 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
         const still = aRows.find((a) => a.id === selected.id);
         if (still) loadAssetDetail(still.id);
         else setSelected(null);
-      } else if (aRows.length > 0) {
-        loadAssetDetail(aRows[0].id);
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Error cargando CMDB");
@@ -245,21 +315,70 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
       .catch(() => setOracleConfigs([]));
   }, [catalogId, token]);
 
-  const assetTypes = useMemo(() => {
-    const counts = new Map<string, number>();
+  // Derived filter option lists & KPI counters
+  const { assetTypes, locations, years, kpis } = useMemo(() => {
+    const typeCounts = new Map<string, number>();
+    const locCounts = new Map<string, number>();
+    const yearSet = new Set<number>();
+    let activeCount = 0;
+    let maintCount = 0;
+    let macCount = 0;
+    let validWarrCount = 0;
+    let expiredWarrCount = 0;
+    let adLinkedCount = 0;
+    let withRepairsCount = 0;
+
     for (const a of assets) {
-      counts.set(a.asset_type_code, (counts.get(a.asset_type_code) || 0) + 1);
+      typeCounts.set(a.asset_type_code, (typeCounts.get(a.asset_type_code) || 0) + 1);
+      if (a.location) locCounts.set(a.location, (locCounts.get(a.location) || 0) + 1);
+      if (a.purchase_date) {
+        const y = new Date(a.purchase_date).getFullYear();
+        if (!Number.isNaN(y) && y > 1990) yearSet.add(y);
+      }
+      if (a.status === "activo") activeCount++;
+      else if (a.status === "mantenimiento") maintCount++;
+      if (getAttrStr(a, "mac_address")) macCount++;
+      const ws = getWarrantyState(a.warranty_expires_at);
+      if (ws === "valid") validWarrCount++;
+      else if (ws === "expired") expiredWarrCount++;
+      if (a.owner_user_id) adLinkedCount++;
+      if (Number(a.attributes?.reparaciones_count || 0) > 0) withRepairsCount++;
     }
-    return Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+
+    return {
+      assetTypes: Array.from(typeCounts.entries()).sort((a, b) => b[1] - a[1]),
+      locations: Array.from(locCounts.entries()).sort((a, b) => a[0].localeCompare(b[0])),
+      years: Array.from(yearSet).sort((a, b) => b - a),
+      kpis: {
+        total: assets.length,
+        activeCount,
+        maintCount,
+        macCount,
+        validWarrCount,
+        expiredWarrCount,
+        adLinkedCount,
+        withRepairsCount,
+      },
+    };
   }, [assets]);
 
-  const filteredAssets = useMemo(() => {
+  const filteredAndSorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return assets.filter((a) => {
+    const list = assets.filter((a) => {
       if (statusFilter !== "all" && a.status !== statusFilter) return false;
       if (typeFilter !== "all" && a.asset_type_code !== typeFilter) return false;
+      if (locationFilter !== "all" && (a.location || "") !== locationFilter) return false;
+      if (yearFilter !== "all") {
+        const y = a.purchase_date ? String(new Date(a.purchase_date).getFullYear()) : "";
+        if (y !== yearFilter) return false;
+      }
+      if (onlyWithMac && !getAttrStr(a, "mac_address")) return false;
+      if (warrantyFilter !== "all" && getWarrantyState(a.warranty_expires_at) !== warrantyFilter)
+        return false;
+      if (adFilter === "linked" && !a.owner_user_id) return false;
+      if (onlyWithRepairs && Number(a.attributes?.reparaciones_count || 0) <= 0) return false;
+
       if (!q) return true;
-      const attrs = a.attributes || {};
       const haystack = [
         a.asset_tag,
         a.name,
@@ -267,22 +386,135 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
         a.location || "",
         a.vendor || "",
         a.asset_type_code,
-        String(attrs.marca || ""),
-        String(attrs.modelo || ""),
-        String(attrs.clase || ""),
-        String(attrs.subtipo || ""),
-        String(attrs.responsable_oracle || ""),
+        a.owner_name || "",
+        getAttrStr(a, "marca"),
+        getAttrStr(a, "modelo"),
+        getAttrStr(a, "mac_address"),
+        getAttrStr(a, "factura"),
+        getAttrStr(a, "referencias"),
+        getAttrStr(a, "clase"),
+        getAttrStr(a, "subtipo"),
+        getAttrStr(a, "responsable_oracle"),
       ]
         .join(" ")
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [assets, searchQuery, statusFilter, typeFilter]);
 
-  const visibleAssets = useMemo(
-    () => filteredAssets.slice(0, visibleCount),
-    [filteredAssets, visibleCount]
+    const dir = sortDir === "asc" ? 1 : -1;
+    list.sort((a, b) => {
+      let va = "";
+      let vb = "";
+      switch (sortKey) {
+        case "asset_tag": {
+          const na = Number(a.asset_tag);
+          const nb = Number(b.asset_tag);
+          if (!Number.isNaN(na) && !Number.isNaN(nb)) return (na - nb) * dir;
+          va = a.asset_tag;
+          vb = b.asset_tag;
+          break;
+        }
+        case "name":
+          va = a.name;
+          vb = b.name;
+          break;
+        case "asset_type_code":
+          va = a.asset_type_code;
+          vb = b.asset_type_code;
+          break;
+        case "serial_number":
+          va = a.serial_number || "";
+          vb = b.serial_number || "";
+          break;
+        case "mac":
+          va = getAttrStr(a, "mac_address");
+          vb = getAttrStr(b, "mac_address");
+          break;
+        case "status":
+          va = a.status;
+          vb = b.status;
+          break;
+        case "assignee":
+          va = getAssigneeDisplay(a);
+          vb = getAssigneeDisplay(b);
+          break;
+        case "location":
+          va = a.location || "";
+          vb = b.location || "";
+          break;
+        case "purchase_date":
+          va = a.purchase_date || "";
+          vb = b.purchase_date || "";
+          break;
+      }
+      return va.localeCompare(vb, "es", { sensitivity: "base" }) * dir;
+    });
+    return list;
+  }, [
+    assets,
+    searchQuery,
+    statusFilter,
+    typeFilter,
+    locationFilter,
+    yearFilter,
+    onlyWithMac,
+    warrantyFilter,
+    adFilter,
+    onlyWithRepairs,
+    sortKey,
+    sortDir,
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredAndSorted.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const pageStart = (safePage - 1) * pageSize;
+  const pageRows = useMemo(
+    () => filteredAndSorted.slice(pageStart, pageStart + pageSize),
+    [filteredAndSorted, pageStart, pageSize]
   );
+
+  const hasActiveFilters =
+    searchQuery.trim() !== "" ||
+    statusFilter !== "all" ||
+    typeFilter !== "all" ||
+    locationFilter !== "all" ||
+    yearFilter !== "all" ||
+    onlyWithMac ||
+    warrantyFilter !== "all" ||
+    adFilter !== "all" ||
+    onlyWithRepairs;
+
+  const resetAllFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("all");
+    setTypeFilter("all");
+    setLocationFilter("all");
+    setYearFilter("all");
+    setOnlyWithMac(false);
+    setWarrantyFilter("all");
+    setAdFilter("all");
+    setOnlyWithRepairs(false);
+    setPage(1);
+  };
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortDir((prev) => (prev === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir(key === "purchase_date" ? "desc" : "asc");
+    }
+    setPage(1);
+  };
+
+  const renderSortIcon = (key: SortKey) => {
+    if (sortKey !== key) return <ArrowUpDown className="h-3 w-3 text-slate-300" />;
+    return sortDir === "asc" ? (
+      <ArrowUp className="h-3 w-3 text-violet-600" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-violet-600" />
+    );
+  };
 
   const relationCandidateAssets = useMemo(() => {
     const q = relSearch.trim().toLowerCase();
@@ -297,6 +529,38 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
       )
       .slice(0, 80);
   }, [assets, selected?.id, relSearch]);
+
+  const handleExportExcel = async () => {
+    setExportingExcel(true);
+    setError(null);
+    try {
+      const params = new URLSearchParams();
+      if (searchQuery.trim()) params.set("q", searchQuery.trim());
+      if (statusFilter !== "all") params.set("status", statusFilter);
+      if (typeFilter !== "all") params.set("asset_type_code", typeFilter);
+      if (locationFilter !== "all") params.set("location", locationFilter);
+      if (yearFilter !== "all") params.set("year", yearFilter);
+      if (onlyWithMac) params.set("only_with_mac", "true");
+      const res = await fetch(
+        `/api/v1/catalogs/${catalogId}/cmdb/excel/export?${params.toString()}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!res.ok) throw new Error("No se pudo exportar el inventario CMDB a Excel");
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "inventario_cmdb.xlsx";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error exportando inventario Excel");
+    } finally {
+      setExportingExcel(false);
+    }
+  };
 
   const handleDownloadTemplate = async () => {
     setError(null);
@@ -396,6 +660,12 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
     } finally {
       setSyncingOracle(false);
     }
+  };
+
+  const handleCopySerial = (val: string) => {
+    navigator.clipboard?.writeText(val).catch(() => null);
+    setCopiedSerial(true);
+    setTimeout(() => setCopiedSerial(false), 1800);
   };
 
   const handleCreateAsset = async () => {
@@ -506,22 +776,23 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      {/* Header & Main Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900">
-            CMDB: Activos (CIs), Relaciones, Impacto y Licencias
+            CMDB: Inventario de Activos, Garantías y Licencias
           </h2>
           <p className="text-xs text-slate-500">
-            Inventario sincronizable desde Oracle DB (solo lectura) o Excel (.xlsx), mapa de
-            dependencias, análisis de impacto y control de licencias.
+            Sincronización solo lectura con Oracle ERP y carga masiva Excel (.xlsx). Haz clic en
+            cualquier fila para ver la ficha completa, garantías, reparaciones y relaciones.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setTab("assets")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold ${
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold ${
               tab === "assets"
                 ? "bg-slate-900 text-white"
                 : "border border-slate-200 bg-white text-slate-600"
@@ -532,7 +803,7 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
           <button
             type="button"
             onClick={() => setTab("licenses")}
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold ${
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold ${
               tab === "licenses"
                 ? "bg-slate-900 text-white"
                 : "border border-slate-200 bg-white text-slate-600"
@@ -542,6 +813,16 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
           </button>
           {tab === "assets" && (
             <>
+              <button
+                type="button"
+                disabled={exportingExcel}
+                onClick={handleExportExcel}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                title="Descargar en Excel (.xlsx) los activos actualmente filtrados"
+              >
+                <Download className="h-3.5 w-3.5 text-slate-500" />
+                {exportingExcel ? "Exportando..." : "Exportar Excel"}
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -561,7 +842,7 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
                   title={`Sincronizar ahora desde ${oracleConfigs[0].name} (solo lectura)`}
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncingOracle ? "animate-spin" : ""}`} />
-                  {syncingOracle ? "Sincronizando Oracle..." : "Sincronizar Oracle"}
+                  {syncingOracle ? "Sincronizando..." : "Sincronizar Oracle"}
                 </button>
               )}
               <button
@@ -570,7 +851,7 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
                   setShowCreateAsset(!showCreateAsset);
                   setShowExcelPanel(false);
                 }}
-                className="gradient-primary inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold text-white"
+                className="gradient-primary inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white"
               >
                 <Plus className="h-3.5 w-3.5" /> Nuevo CI
               </button>
@@ -592,6 +873,132 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
 
       {tab === "assets" && (
         <>
+          {/* Clickable Quick-Filter KPI Strip */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+            <button
+              type="button"
+              onClick={resetAllFilters}
+              className={`cursor-pointer rounded-2xl border p-3 text-left transition ${
+                !hasActiveFilters
+                  ? "border-violet-400 bg-violet-50/50 ring-1 ring-violet-200"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Total Activos
+              </span>
+              <p className="mt-0.5 text-lg font-bold text-slate-900">{kpis.total}</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter(statusFilter === "activo" ? "all" : "activo");
+                setPage(1);
+              }}
+              className={`cursor-pointer rounded-2xl border p-3 text-left transition ${
+                statusFilter === "activo"
+                  ? "border-emerald-400 bg-emerald-50 ring-1 ring-emerald-200"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-emerald-600">
+                Activos
+              </span>
+              <p className="mt-0.5 text-lg font-bold text-emerald-700">{kpis.activeCount}</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStatusFilter(statusFilter === "mantenimiento" ? "all" : "mantenimiento");
+                setPage(1);
+              }}
+              className={`cursor-pointer rounded-2xl border p-3 text-left transition ${
+                statusFilter === "mantenimiento"
+                  ? "border-amber-400 bg-amber-50 ring-1 ring-amber-200"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-amber-600">
+                En Reparación
+              </span>
+              <p className="mt-0.5 text-lg font-bold text-amber-700">{kpis.maintCount}</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyWithMac(!onlyWithMac);
+                setPage(1);
+              }}
+              className={`cursor-pointer rounded-2xl border p-3 text-left transition ${
+                onlyWithMac
+                  ? "border-indigo-400 bg-indigo-50 ring-1 ring-indigo-200"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-600">
+                Con MAC / Ref.
+              </span>
+              <p className="mt-0.5 text-lg font-bold text-indigo-700">{kpis.macCount}</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setWarrantyFilter(warrantyFilter === "valid" ? "all" : "valid");
+                setPage(1);
+              }}
+              className={`cursor-pointer rounded-2xl border p-3 text-left transition ${
+                warrantyFilter === "valid"
+                  ? "border-teal-400 bg-teal-50 ring-1 ring-teal-200"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-teal-600">
+                En Garantía
+              </span>
+              <p className="mt-0.5 text-lg font-bold text-teal-700">{kpis.validWarrCount}</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setAdFilter(adFilter === "linked" ? "all" : "linked");
+                setPage(1);
+              }}
+              className={`cursor-pointer rounded-2xl border p-3 text-left transition ${
+                adFilter === "linked"
+                  ? "border-sky-400 bg-sky-50 ring-1 ring-sky-200"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-sky-600">
+                Enlazados AD
+              </span>
+              <p className="mt-0.5 text-lg font-bold text-sky-700">{kpis.adLinkedCount}</p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyWithRepairs(!onlyWithRepairs);
+                setPage(1);
+              }}
+              className={`cursor-pointer rounded-2xl border p-3 text-left transition ${
+                onlyWithRepairs
+                  ? "border-rose-400 bg-rose-50 ring-1 ring-rose-200"
+                  : "border-slate-200 bg-white hover:border-slate-300"
+              }`}
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wide text-rose-600">
+                Con Hist. Rep.
+              </span>
+              <p className="mt-0.5 text-lg font-bold text-rose-700">{kpis.withRepairsCount}</p>
+            </button>
+          </div>
+
           {/* Bulk Excel Import Panel */}
           {showExcelPanel && (
             <div className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 text-xs shadow-xs">
@@ -621,9 +1028,9 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
               </div>
               <p className="text-[11px] text-slate-600">
                 Columnas obligatorias: <code>asset_tag</code> (o <code>codigo</code>) y{" "}
-                <code>name</code> (o <code>nombre</code>). Si un <code>asset_tag</code> ya existe
-                en la CMDB, sus datos se actualizan sin crear duplicados. Cualquier columna extra
-                (marca, modelo, IP, MAC) se guarda automáticamente en atributos.
+                <code>name</code> (o <code>nombre</code>). Si un activo ya existe, se actualiza sin
+                duplicados. Columnas adicionales (<code>marca</code>, <code>modelo</code>,{" "}
+                <code>mac_address</code>, <code>ip_address</code>) se guardan en atributos.
               </p>
 
               <div className="flex flex-wrap items-center gap-3">
@@ -690,10 +1097,10 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
                         <thead className="bg-slate-50 text-slate-600">
                           <tr>
                             <th className="px-2 py-1.5">Acción</th>
-                            <th className="px-2 py-1.5">Código</th>
+                            <th className="px-2 py-1.5"># Activo</th>
                             <th className="px-2 py-1.5">Nombre</th>
                             <th className="px-2 py-1.5">Tipo</th>
-                            <th className="px-2 py-1.5">Serie</th>
+                            <th className="px-2 py-1.5">Serial / Tag</th>
                             <th className="px-2 py-1.5">Ubicación</th>
                             <th className="px-2 py-1.5">Estado</th>
                           </tr>
@@ -733,13 +1140,14 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
             </div>
           )}
 
+          {/* Create Asset Form */}
           {showCreateAsset && (
             <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-xs">
               <div className="grid gap-2 md:grid-cols-4">
                 <input
                   value={aTag}
                   onChange={(e) => setATag(e.target.value)}
-                  placeholder="Etiqueta CI (ej. SRV-ERP-01) *"
+                  placeholder="No. Activo (ej. 9950 o SRV-01) *"
                   className="rounded-xl border border-slate-200 px-3 py-1.5 font-mono"
                 />
                 <input
@@ -765,7 +1173,7 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
                 <input
                   value={aType}
                   onChange={(e) => setAType(e.target.value)}
-                  placeholder="Tipo (red, servidor, servicio)"
+                  placeholder="Tipo (cpu, laptop, switch, servicio)"
                   className="rounded-xl border border-slate-200 px-3 py-1.5"
                 />
                 <input
@@ -814,379 +1222,831 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
             </div>
           )}
 
-          {/* Search & Filter Bar */}
+          {/* Filter & Search Toolbar */}
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3 text-xs">
-            <div className="relative flex-1 min-w-[220px]">
+            <div className="relative min-w-[240px] flex-1">
               <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
               <input
                 value={searchQuery}
                 onChange={(e) => {
                   setSearchQuery(e.target.value);
-                  setVisibleCount(50);
+                  setPage(1);
                 }}
-                placeholder="Buscar por código, nombre, serie, marca, modelo, ubicación o responsable..."
+                placeholder="Buscar por # Activo, Serial/Service Tag, MAC, equipo, marca, modelo, empleado o factura..."
                 className="w-full rounded-xl border border-slate-200 py-1.5 pl-8 pr-3 text-xs focus:border-violet-400 focus:outline-none"
               />
             </div>
             <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setVisibleCount(50);
-              }}
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
-            >
-              <option value="all">Todos los estados</option>
-              <option value="activo">Activo</option>
-              <option value="mantenimiento">Mantenimiento / Reparación</option>
-              <option value="retirado">Retirado</option>
-            </select>
-            <select
               value={typeFilter}
               onChange={(e) => {
                 setTypeFilter(e.target.value);
-                setVisibleCount(50);
+                setPage(1);
               }}
-              className="max-w-[200px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+              className="max-w-[175px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
             >
-              <option value="all">Todos los tipos ({assetTypes.length})</option>
+              <option value="all">Tipo: Todos ({assetTypes.length})</option>
               {assetTypes.map(([code, count]) => (
                 <option key={code} value={code}>
                   {code} ({count})
                 </option>
               ))}
             </select>
-            <span className="text-[11px] font-medium text-slate-500">
-              {filteredAssets.length} de {assets.length} CI(s)
-            </span>
+            <select
+              value={locationFilter}
+              onChange={(e) => {
+                setLocationFilter(e.target.value);
+                setPage(1);
+              }}
+              className="max-w-[185px] rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="all">Depto: Todos ({locations.length})</option>
+              {locations.map(([loc, count]) => (
+                <option key={loc} value={loc}>
+                  {loc} ({count})
+                </option>
+              ))}
+            </select>
+            <select
+              value={yearFilter}
+              onChange={(e) => {
+                setYearFilter(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="all">Año: Todos</option>
+              {years.map((y) => (
+                <option key={y} value={String(y)}>
+                  {y}
+                </option>
+              ))}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="all">Estado: Todos</option>
+              <option value="activo">Activo</option>
+              <option value="mantenimiento">En Reparación</option>
+              <option value="retirado">Retirado</option>
+            </select>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-slate-100 px-3 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-200"
+              >
+                <X className="h-3 w-3" /> Limpiar
+              </button>
+            )}
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-5">
-            <div className="max-h-[72vh] space-y-2 overflow-y-auto pr-1 lg:col-span-2">
-              {filteredAssets.length === 0 ? (
-                <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
-                  No se encontraron CIs con los filtros aplicados.
-                </div>
-              ) : (
-                <>
-                  {visibleAssets.map((a) => (
-                    <button
-                      key={a.id}
-                      type="button"
-                      onClick={() => loadAssetDetail(a.id)}
-                      className={`w-full cursor-pointer rounded-2xl border p-3 text-left transition ${
-                        selected?.id === a.id
-                          ? "border-violet-500 bg-violet-50/40"
-                          : "border-slate-200 bg-white hover:border-slate-300"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-bold text-indigo-700">
-                          {a.asset_tag}
-                        </span>
-                        <div className="flex items-center gap-1">
-                          {a.is_business_service && (
-                            <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                              Servicio
-                            </span>
-                          )}
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                              a.status === "activo"
-                                ? "bg-emerald-50 text-emerald-700"
-                                : a.status === "mantenimiento"
-                                ? "bg-amber-50 text-amber-800"
-                                : "bg-slate-100 text-slate-500"
-                            }`}
-                          >
-                            {a.status}
-                          </span>
-                        </div>
-                      </div>
-                      <p className="mt-1 line-clamp-1 text-xs font-semibold text-slate-900">
-                        {a.name}
-                      </p>
-                      <p className="mt-0.5 truncate text-[10px] text-slate-500">
-                        {a.asset_type_code}
-                        {a.serial_number ? ` · S/N: ${a.serial_number}` : ""}
-                        {a.location ? ` · ${a.location}` : ""}
-                      </p>
-                    </button>
-                  ))}
-                  {filteredAssets.length > visibleCount && (
-                    <button
-                      type="button"
-                      onClick={() => setVisibleCount((prev) => prev + 50)}
-                      className="w-full cursor-pointer rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                    >
-                      Mostrar 50 más ({filteredAssets.length - visibleCount} restantes)
-                    </button>
-                  )}
-                </>
-              )}
+          {/* Full-Width Paginated Table */}
+          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/60 px-4 py-2 text-[11px] text-slate-600">
+              <span>
+                Mostrando{" "}
+                <strong>
+                  {filteredAndSorted.length === 0 ? 0 : pageStart + 1}–
+                  {Math.min(pageStart + pageSize, filteredAndSorted.length)}
+                </strong>{" "}
+                de <strong>{filteredAndSorted.length}</strong> activo(s)
+                {filteredAndSorted.length !== assets.length && ` (filtrados de ${assets.length})`}
+              </span>
+              <div className="flex items-center gap-2">
+                <span>Filas:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px]"
+                >
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+              </div>
             </div>
 
-            <div className="lg:col-span-3">
-              {!selected ? (
-                <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
-                  <Database className="mx-auto mb-2 h-6 w-6 text-slate-300" />
-                  Selecciona un CI para ver su ficha técnica, relaciones, impacto e historial.
-                </div>
-              ) : (
-                <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 text-xs">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono font-bold text-indigo-700">
-                        {selected.asset_tag}
-                      </span>
-                      {selected.is_business_service && (
-                        <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
-                          Servicio de Negocio
-                        </span>
-                      )}
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                          selected.status === "activo"
-                            ? "bg-emerald-100 text-emerald-800"
-                            : selected.status === "mantenimiento"
-                            ? "bg-amber-100 text-amber-800"
-                            : "bg-slate-100 text-slate-600"
-                        }`}
-                      >
-                        {selected.status}
-                      </span>
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] uppercase">
-                        Criticidad: {selected.criticality}
-                      </span>
-                      <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
-                        {selected.asset_type_code}
-                      </span>
-                    </div>
-                    <h3 className="mt-1.5 text-sm font-bold text-slate-900">{selected.name}</h3>
-                  </div>
-
-                  {/* Technical Metadata Grid */}
-                  <div className="grid gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-[11px] sm:grid-cols-2 lg:grid-cols-3">
-                    <div>
-                      <span className="text-slate-400">Número de Serie:</span>
-                      <p className="font-mono font-semibold text-slate-800">
-                        {selected.serial_number || "—"}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Ubicación / Depto:</span>
-                      <p className="font-semibold text-slate-800">{selected.location || "—"}</p>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Proveedor:</span>
-                      <p className="font-semibold text-slate-800">{selected.vendor || "—"}</p>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Propietario ITSM:</span>
-                      <p className="font-semibold text-slate-800">
-                        {selected.owner_name ||
-                          String(selected.attributes?.responsable_oracle || "") ||
-                          "—"}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Fecha de Compra:</span>
-                      <p className="font-semibold text-slate-800">
-                        {formatDateShort(selected.purchase_date)}
-                      </p>
-                    </div>
-                    <div>
-                      <span className="text-slate-400">Fin de Garantía:</span>
-                      <p className="font-semibold text-slate-800">
-                        {formatDateShort(selected.warranty_expires_at)}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Extra Attributes (Brand, Model, MAC, Oracle metadata, etc.) */}
-                  {selected.attributes && Object.keys(selected.attributes).length > 0 && (
-                    <div className="space-y-1.5">
-                      <p className="text-[11px] font-semibold text-slate-700">
-                        Atributos Técnicos y de Sincronización
-                      </p>
-                      <div className="flex flex-wrap gap-1.5">
-                        {Object.entries(selected.attributes)
-                          .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "")
-                          .map(([k, v]) => (
-                            <span
-                              key={k}
-                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] text-slate-700"
-                            >
-                              <span className="text-slate-400">{ATTR_LABELS[k] || k}:</span>{" "}
-                              <strong className="text-slate-900">{String(v)}</strong>
-                            </span>
-                          ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {selected.notes && (
-                    <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
-                      <strong className="text-slate-700">Notas:</strong> {selected.notes}
-                    </div>
-                  )}
-
-                  {/* Service Impact Analysis */}
-                  <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
-                    <div className="flex items-center gap-1.5 font-semibold text-amber-950">
-                      <AlertTriangle className="h-4 w-4 text-amber-600" />
-                      Análisis de Impacto: {selected.impact.total_impacted_services} servicio(s) de
-                      negocio · {selected.impact.total_impacted_cis} CI(s) afectados
-                    </div>
-                    {selected.impact.impacted_services.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {selected.impact.impacted_services.map((svc) => (
-                          <span
-                            key={svc.id}
-                            className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold text-rose-800"
-                          >
-                            Servicio impactado: {svc.name} (salto {svc.depth})
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* CI Relationships */}
-                  <div className="space-y-2 border-t border-slate-100 pt-3">
-                    <div className="flex items-center gap-1.5 font-semibold text-slate-800">
-                      <GitBranch className="h-3.5 w-3.5 text-violet-600" />
-                      Relaciones con otros CIs
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      <select
-                        value={relType}
-                        onChange={(e) =>
-                          setRelType(
-                            e.target.value as
-                              | "depende_de"
-                              | "conecta_con"
-                              | "aloja_a"
-                              | "respalda_a"
-                          )
-                        }
-                        className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
-                      >
-                        <option value="depende_de">Depende de</option>
-                        <option value="conecta_con">Conecta con</option>
-                        <option value="aloja_a">Aloja a</option>
-                        <option value="respalda_a">Respalda a</option>
-                      </select>
-                      <input
-                        value={relSearch}
-                        onChange={(e) => setRelSearch(e.target.value)}
-                        placeholder="Filtrar CI..."
-                        className="w-32 rounded-xl border border-slate-200 px-2.5 py-1 text-[11px]"
-                      />
-                      <select
-                        value={relTargetId}
-                        onChange={(e) => setRelTargetId(e.target.value)}
-                        className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
-                      >
-                        <option value="">Seleccionar CI destino...</option>
-                        {relationCandidateAssets.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.asset_tag} — {a.name}
-                          </option>
-                        ))}
-                      </select>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                  <tr>
+                    <th className="whitespace-nowrap px-3 py-2.5">
                       <button
                         type="button"
-                        onClick={handleAddRelation}
-                        className="cursor-pointer rounded-full bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white"
+                        onClick={() => toggleSort("asset_tag")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
                       >
-                        Relacionar
+                        # Activo {renderSortIcon("asset_tag")}
                       </button>
-                    </div>
-                    <div className="space-y-1">
-                      {selected.outgoing_relations.map((r) => (
-                        <div
-                          key={r.id}
-                          className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1 text-[11px]"
-                        >
-                          <span>
-                            Este CI <strong>{REL_LABELS[r.relation_type] ?? r.relation_type}</strong>{" "}
-                            <span className="font-mono text-indigo-700">{r.asset_tag}</span> (
-                            {r.asset_name})
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRelation(r.id)}
-                            className="cursor-pointer text-slate-400 hover:text-red-600"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-                      {selected.incoming_relations.map((r) => (
-                        <div
-                          key={r.id}
-                          className="flex items-center justify-between rounded-lg bg-violet-50/50 px-2.5 py-1 text-[11px]"
-                        >
-                          <span>
-                            <span className="font-mono text-indigo-700">{r.asset_tag}</span> (
-                            {r.asset_name}){" "}
-                            <strong>{REL_LABELS[r.relation_type] ?? r.relation_type}</strong> este
-                            CI
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRelation(r.id)}
-                            className="cursor-pointer text-slate-400 hover:text-red-600"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                    </th>
+                    <th className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("name")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        Equipo / Marca y Modelo {renderSortIcon("name")}
+                      </button>
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("asset_type_code")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        Tipo {renderSortIcon("asset_type_code")}
+                      </button>
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("serial_number")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        Serial / Service Tag {renderSortIcon("serial_number")}
+                      </button>
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("mac")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        MAC / Ref. Física {renderSortIcon("mac")}
+                      </button>
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("status")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        Estado {renderSortIcon("status")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("assignee")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        Asignado a {renderSortIcon("assignee")}
+                      </button>
+                    </th>
+                    <th className="px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("location")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        Departamento {renderSortIcon("location")}
+                      </button>
+                    </th>
+                    <th className="whitespace-nowrap px-3 py-2.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("purchase_date")}
+                        className="inline-flex cursor-pointer items-center gap-1 hover:text-slate-900"
+                      >
+                        Compra / Garantía {renderSortIcon("purchase_date")}
+                      </button>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {pageRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-10 text-center text-xs text-slate-400">
+                        No se encontraron activos con los filtros seleccionados.
+                      </td>
+                    </tr>
+                  ) : (
+                    pageRows.map((a) => {
+                      const marca = getAttrStr(a, "marca");
+                      const modelo = getAttrStr(a, "modelo");
+                      const mac = getAttrStr(a, "mac_address");
+                      const assignee = getAssigneeDisplay(a);
+                      const repCount = Number(a.attributes?.reparaciones_count || 0);
+                      const wState = getWarrantyState(a.warranty_expires_at);
+                      const isRowSelected = selected?.id === a.id;
 
-                  {/* Change History & Linked Tickets */}
-                  <div className="grid gap-3 border-t border-slate-100 pt-3 md:grid-cols-2">
-                    <div>
-                      <p className="mb-1.5 font-semibold text-slate-800">
-                        Historial de Cambios ({selected.change_history.length})
-                      </p>
-                      {selected.change_history.length === 0 ? (
-                        <p className="text-[11px] text-slate-400">Sin cambios registrados.</p>
-                      ) : (
-                        <div className="space-y-1">
-                          {selected.change_history.map((c) => (
-                            <div key={c.id} className="rounded-lg bg-slate-50 px-2.5 py-1 text-[11px]">
-                              <strong className="font-mono text-violet-700">{c.change_number}</strong>{" "}
-                              {c.title} ({c.status})
+                      return (
+                        <tr
+                          key={a.id}
+                          onClick={() => loadAssetDetail(a.id)}
+                          className={`cursor-pointer transition ${
+                            isRowSelected ? "bg-violet-50/70" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-xs font-bold text-indigo-700">
+                            {a.asset_tag}
+                          </td>
+                          <td className="max-w-[260px] px-3 py-2.5">
+                            <p className="truncate font-semibold text-slate-900" title={a.name}>
+                              {a.name}
+                            </p>
+                            {(marca || modelo) && (
+                              <p className="truncate text-[10px] text-slate-500">
+                                {[marca, modelo].filter(Boolean).join(" · ")}
+                              </p>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
+                              {a.asset_type_code}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] font-medium text-slate-800">
+                            {a.serial_number || <span className="text-slate-300">—</span>}
+                          </td>
+                          <td className="max-w-[160px] px-3 py-2.5">
+                            {mac ? (
+                              <span
+                                className="block truncate font-mono text-[11px] text-indigo-800"
+                                title={mac}
+                              >
+                                {mac}
+                              </span>
+                            ) : (
+                              <span className="text-slate-300">—</span>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            <div className="flex items-center gap-1">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                                  a.status === "activo"
+                                    ? "bg-emerald-50 text-emerald-700"
+                                    : a.status === "mantenimiento"
+                                    ? "bg-amber-50 text-amber-800"
+                                    : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                {a.status === "mantenimiento" ? "Reparación" : a.status}
+                              </span>
+                              {repCount > 0 && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 rounded-full bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700"
+                                  title={`${repCount} reparación(es) registradas en Oracle ERP`}
+                                >
+                                  <Wrench className="h-2.5 w-2.5" /> {repCount}
+                                </span>
+                              )}
                             </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    <div>
-                      <p className="mb-1.5 font-semibold text-slate-800">
-                        Tickets Vinculados ({selected.linked_tickets.length})
-                      </p>
-                      {selected.linked_tickets.length === 0 ? (
-                        <p className="text-[11px] text-slate-400">Sin tickets vinculados.</p>
-                      ) : (
-                        <div className="space-y-1">
-                          {selected.linked_tickets.map((t) => (
-                            <div key={t.id} className="rounded-lg bg-slate-50 px-2.5 py-1 text-[11px]">
-                              <strong className="font-mono text-violet-700">{t.ticket_number}</strong>{" "}
-                              {t.title} ({t.status_code})
+                          </td>
+                          <td className="max-w-[190px] px-3 py-2.5">
+                            {assignee ? (
+                              <div className="flex items-center gap-1">
+                                {a.owner_user_id && (
+                                  <span
+                                    title="Vinculado a cuenta de Active Directory"
+                                    className="inline-flex shrink-0 items-center rounded-full bg-sky-100 px-1.5 py-0.5 text-[9px] font-bold text-sky-800"
+                                  >
+                                    AD
+                                  </span>
+                                )}
+                                <span className="truncate text-[11px] text-slate-800" title={assignee}>
+                                  {assignee}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-300">Sin asignar</span>
+                            )}
+                          </td>
+                          <td className="max-w-[155px] px-3 py-2.5">
+                            <span
+                              className="block truncate text-[11px] text-slate-600"
+                              title={a.location || ""}
+                            >
+                              {a.location || "—"}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2.5">
+                            <div className="text-[11px] font-medium text-slate-800">
+                              {formatDateShort(a.purchase_date)}
                             </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
+                            {wState === "valid" && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-teal-700">
+                                <ShieldCheck className="h-2.5 w-2.5" /> Garantía vigente
+                              </span>
+                            )}
+                            {wState === "expired" && (
+                              <span className="text-[10px] text-slate-400">Garantía vencida</span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
             </div>
+
+            {/* Pagination Footer */}
+            {filteredAndSorted.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/50 px-4 py-2.5 text-xs">
+                <span className="text-[11px] text-slate-500">
+                  Página <strong>{safePage}</strong> de <strong>{totalPages}</strong>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage(1)}
+                    className="cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Primera
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" /> Anterior
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Siguiente <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setPage(totalPages)}
+                    className="cursor-pointer rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Última
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
+
+          {/* Slide-Over Detail Drawer */}
+          {(selected || drawerLoading) && (
+            <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[1px]">
+              <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl">
+                {drawerLoading || !selected ? (
+                  <div className="flex flex-1 items-center justify-center text-xs text-slate-500">
+                    Cargando ficha del activo...
+                  </div>
+                ) : (
+                  <>
+                    {/* Drawer Header */}
+                    <div className="border-b border-slate-200 bg-slate-50/80 px-5 py-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-lg bg-indigo-100 px-2 py-0.5 font-mono text-xs font-bold text-indigo-800">
+                              # {selected.asset_tag}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                                selected.status === "activo"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : selected.status === "mantenimiento"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-slate-200 text-slate-600"
+                              }`}
+                            >
+                              {selected.status === "mantenimiento"
+                                ? "En Reparación"
+                                : selected.status}
+                            </span>
+                            <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 ring-1 ring-slate-200">
+                              {selected.asset_type_code}
+                            </span>
+                            {selected.is_business_service && (
+                              <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                                Servicio de Negocio
+                              </span>
+                            )}
+                          </div>
+                          <h3 className="mt-1.5 text-base font-bold text-slate-900">
+                            {selected.name}
+                          </h3>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelected(null)}
+                          className="cursor-pointer rounded-full p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                          title="Cerrar panel"
+                        >
+                          <X className="h-5 w-5" />
+                        </button>
+                      </div>
+
+                      {/* Drawer Internal Tabs */}
+                      <div className="mt-3 flex gap-2">
+                        {[
+                          { key: "details" as const, label: "Ficha Técnica y ERP" },
+                          {
+                            key: "relations" as const,
+                            label: `Relaciones e Impacto (${
+                              selected.outgoing_relations.length +
+                              selected.incoming_relations.length
+                            })`,
+                          },
+                          {
+                            key: "history" as const,
+                            label: `Tickets y Cambios (${
+                              selected.linked_tickets.length + selected.change_history.length
+                            })`,
+                          },
+                        ].map((t) => (
+                          <button
+                            key={t.key}
+                            type="button"
+                            onClick={() => setDrawerTab(t.key)}
+                            className={`cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition ${
+                              drawerTab === t.key
+                                ? "bg-slate-900 text-white"
+                                : "bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-100"
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Drawer Body */}
+                    <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+                      {drawerTab === "details" && (
+                        <>
+                          {/* Warranty & Service Tag Highlight Card */}
+                          <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <span className="text-[10px] font-semibold uppercase tracking-wide text-indigo-700">
+                                  Serial / Service Tag (Garantía)
+                                </span>
+                                <div className="mt-0.5 flex items-center gap-2">
+                                  <span className="font-mono text-sm font-bold text-slate-900">
+                                    {selected.serial_number || "No registrado"}
+                                  </span>
+                                  {selected.serial_number && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopySerial(selected.serial_number!)}
+                                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-white px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-50"
+                                    >
+                                      <Copy className="h-3 w-3" />
+                                      {copiedSerial ? "¡Copiado!" : "Copiar"}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="text-right">
+                                <span className="text-[10px] text-slate-500">
+                                  Compra: <strong>{formatDateShort(selected.purchase_date)}</strong>
+                                </span>
+                                <p className="text-[11px] font-semibold text-slate-800">
+                                  Fin Garantía:{" "}
+                                  <span
+                                    className={
+                                      getWarrantyState(selected.warranty_expires_at) === "valid"
+                                        ? "text-teal-700"
+                                        : "text-slate-600"
+                                    }
+                                  >
+                                    {formatDateShort(selected.warranty_expires_at)}
+                                  </span>
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Core Identification & Assignment Grid */}
+                          <div className="grid gap-3 rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:grid-cols-2">
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                MAC Address / Ref. Física
+                              </span>
+                              <p className="mt-0.5 font-mono font-semibold text-slate-900">
+                                {getAttrStr(selected, "mac_address") || "—"}
+                              </p>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                Marca / Modelo
+                              </span>
+                              <p className="mt-0.5 font-semibold text-slate-900">
+                                {[getAttrStr(selected, "marca"), getAttrStr(selected, "modelo")]
+                                  .filter(Boolean)
+                                  .join(" · ") || "—"}
+                              </p>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                Asignado a (Active Directory)
+                              </span>
+                              <p className="mt-0.5 flex items-center gap-1 font-semibold text-slate-900">
+                                {selected.owner_name ? (
+                                  <>
+                                    <UserCheck className="h-3.5 w-3.5 text-sky-600" />
+                                    {selected.owner_name}
+                                  </>
+                                ) : (
+                                  <span className="font-normal text-slate-400">
+                                    Sin vínculo directo AD
+                                  </span>
+                                )}
+                              </p>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                Responsable ERP (Oracle)
+                              </span>
+                              <p className="mt-0.5 font-semibold text-slate-900">
+                                {getAttrStr(selected, "responsable_oracle") || "—"}
+                              </p>
+                              {getAttrStr(selected, "owner_email_oracle") && (
+                                <p className="text-[10px] text-slate-500">
+                                  {getAttrStr(selected, "owner_email_oracle")}
+                                </p>
+                              )}
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                Departamento / Ubicación
+                              </span>
+                              <p className="mt-0.5 font-semibold text-slate-900">
+                                {selected.location || "—"}
+                              </p>
+                            </div>
+                            <div>
+                              <span className="text-[10px] font-semibold uppercase text-slate-400">
+                                Proveedor / Factura
+                              </span>
+                              <p className="mt-0.5 font-semibold text-slate-900">
+                                {selected.vendor || "—"}
+                                {getAttrStr(selected, "factura")
+                                  ? ` · Fact. ${getAttrStr(selected, "factura")}`
+                                  : ""}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* ERP Repairs Highlight */}
+                          {Number(selected.attributes?.reparaciones_count || 0) > 0 && (
+                            <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50/60 px-3.5 py-2.5 text-rose-900">
+                              <div className="flex items-center gap-2">
+                                <Wrench className="h-4 w-4 text-rose-600" />
+                                <span>
+                                  <strong>{String(selected.attributes?.reparaciones_count)}</strong>{" "}
+                                  orden(es) de reparación registradas en Oracle ERP
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-semibold">
+                                Última:{" "}
+                                {formatDateShort(
+                                  String(selected.attributes?.ultima_reparacion_fecha || "")
+                                )}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* All ERP / Extra Attributes */}
+                          {selected.attributes && Object.keys(selected.attributes).length > 0 && (
+                            <div className="space-y-2">
+                              <p className="font-semibold text-slate-800">
+                                Atributos Completos del ERP / CMDB
+                              </p>
+                              <div className="grid gap-1.5 sm:grid-cols-2">
+                                {Object.entries(selected.attributes)
+                                  .filter(
+                                    ([, v]) =>
+                                      v !== null && v !== undefined && String(v).trim() !== ""
+                                  )
+                                  .map(([k, v]) => (
+                                    <div
+                                      key={k}
+                                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[11px]"
+                                    >
+                                      <span className="text-slate-500">
+                                        {ATTR_LABELS[k] || k}
+                                      </span>
+                                      <strong className="truncate text-right text-slate-900">
+                                        {k.includes("fecha") ? formatDateShort(String(v)) : String(v)}
+                                      </strong>
+                                    </div>
+                                  ))}
+                              </div>
+                            </div>
+                          )}
+
+                          {selected.notes && (
+                            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700">
+                              <strong>Notas:</strong> {selected.notes}
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {drawerTab === "relations" && (
+                        <div className="space-y-4">
+                          <div className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/50 p-3">
+                            <div className="flex items-center gap-1.5 font-semibold text-amber-950">
+                              <AlertTriangle className="h-4 w-4 text-amber-600" />
+                              Análisis de Impacto: {selected.impact.total_impacted_services}{" "}
+                              servicio(s) de negocio · {selected.impact.total_impacted_cis} CI(s)
+                              afectados
+                            </div>
+                            {selected.impact.impacted_services.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {selected.impact.impacted_services.map((svc) => (
+                                  <span
+                                    key={svc.id}
+                                    className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[10px] font-bold text-rose-800"
+                                  >
+                                    Servicio impactado: {svc.name} (salto {svc.depth})
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="space-y-2">
+                            <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                              <GitBranch className="h-3.5 w-3.5 text-violet-600" />
+                              Agregar relación con otro CI
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <select
+                                value={relType}
+                                onChange={(e) =>
+                                  setRelType(
+                                    e.target.value as
+                                      | "depende_de"
+                                      | "conecta_con"
+                                      | "aloja_a"
+                                      | "respalda_a"
+                                  )
+                                }
+                                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
+                              >
+                                <option value="depende_de">Depende de</option>
+                                <option value="conecta_con">Conecta con</option>
+                                <option value="aloja_a">Aloja a</option>
+                                <option value="respalda_a">Respalda a</option>
+                              </select>
+                              <input
+                                value={relSearch}
+                                onChange={(e) => setRelSearch(e.target.value)}
+                                placeholder="Filtrar CI..."
+                                className="w-28 rounded-xl border border-slate-200 px-2.5 py-1 text-[11px]"
+                              />
+                              <select
+                                value={relTargetId}
+                                onChange={(e) => setRelTargetId(e.target.value)}
+                                className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
+                              >
+                                <option value="">Seleccionar CI destino...</option>
+                                {relationCandidateAssets.map((a) => (
+                                  <option key={a.id} value={a.id}>
+                                    {a.asset_tag} — {a.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={handleAddRelation}
+                                className="cursor-pointer rounded-full bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white"
+                              >
+                                Relacionar
+                              </button>
+                            </div>
+
+                            <div className="space-y-1 pt-2">
+                              {selected.outgoing_relations.length === 0 &&
+                                selected.incoming_relations.length === 0 && (
+                                  <p className="text-[11px] text-slate-400">
+                                    Sin relaciones configuradas para este CI.
+                                  </p>
+                                )}
+                              {selected.outgoing_relations.map((r) => (
+                                <div
+                                  key={r.id}
+                                  className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px]"
+                                >
+                                  <span>
+                                    Este CI{" "}
+                                    <strong>{REL_LABELS[r.relation_type] ?? r.relation_type}</strong>{" "}
+                                    <span className="font-mono text-indigo-700">{r.asset_tag}</span>{" "}
+                                    ({r.asset_name})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteRelation(r.id)}
+                                    className="cursor-pointer text-slate-400 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                              {selected.incoming_relations.map((r) => (
+                                <div
+                                  key={r.id}
+                                  className="flex items-center justify-between rounded-lg bg-violet-50/50 px-2.5 py-1.5 text-[11px]"
+                                >
+                                  <span>
+                                    <span className="font-mono text-indigo-700">{r.asset_tag}</span>{" "}
+                                    ({r.asset_name}){" "}
+                                    <strong>{REL_LABELS[r.relation_type] ?? r.relation_type}</strong>{" "}
+                                    este CI
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteRelation(r.id)}
+                                    className="cursor-pointer text-slate-400 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {drawerTab === "history" && (
+                        <div className="space-y-4">
+                          <div>
+                            <p className="mb-2 font-semibold text-slate-800">
+                              Tickets Vinculados ({selected.linked_tickets.length})
+                            </p>
+                            {selected.linked_tickets.length === 0 ? (
+                              <p className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-[11px] text-slate-400">
+                                Sin incidentes ni solicitudes vinculadas a este activo.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {selected.linked_tickets.map((t) => (
+                                  <div
+                                    key={t.id}
+                                    className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-[11px]"
+                                  >
+                                    <strong className="font-mono text-violet-700">
+                                      {t.ticket_number}
+                                    </strong>{" "}
+                                    {t.title}{" "}
+                                    <span className="ml-1 rounded-full bg-white px-2 py-0.5 text-[10px] uppercase text-slate-500">
+                                      {t.status_code}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div>
+                            <p className="mb-2 font-semibold text-slate-800">
+                              Historial de Cambios CAB ({selected.change_history.length})
+                            </p>
+                            {selected.change_history.length === 0 ? (
+                              <p className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-[11px] text-slate-400">
+                                Sin cambios registrados para este activo.
+                              </p>
+                            ) : (
+                              <div className="space-y-1.5">
+                                {selected.change_history.map((c) => (
+                                  <div
+                                    key={c.id}
+                                    className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-[11px]"
+                                  >
+                                    <strong className="font-mono text-violet-700">
+                                      {c.change_number}
+                                    </strong>{" "}
+                                    {c.title}{" "}
+                                    <span className="ml-1 rounded-full bg-white px-2 py-0.5 text-[10px] uppercase text-slate-500">
+                                      {c.status}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1247,77 +2107,84 @@ export function CmdbBoard({ catalogId, token }: { catalogId: string; token: stri
           </div>
 
           <div className="space-y-3">
-            {licenses.map((lic) => (
-              <div
-                key={lic.id}
-                className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-bold text-slate-900">{lic.name}</span>
-                    {lic.vendor && <span className="ml-2 text-slate-500">· {lic.vendor}</span>}
-                    <span
-                      className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                        lic.status === "vencida"
-                          ? "bg-red-100 text-red-800"
-                          : lic.status === "por_vencer"
-                          ? "bg-amber-100 text-amber-800"
-                          : "bg-emerald-100 text-emerald-800"
-                      }`}
-                    >
-                      {lic.status}
+            {licenses.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
+                <Database className="mx-auto mb-2 h-6 w-6 text-slate-300" />
+                No hay pools de licencias registrados aún.
+              </div>
+            ) : (
+              licenses.map((lic) => (
+                <div
+                  key={lic.id}
+                  className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-bold text-slate-900">{lic.name}</span>
+                      {lic.vendor && <span className="ml-2 text-slate-500">· {lic.vendor}</span>}
+                      <span
+                        className={`ml-2 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                          lic.status === "vencida"
+                            ? "bg-red-100 text-red-800"
+                            : lic.status === "por_vencer"
+                            ? "bg-amber-100 text-amber-800"
+                            : "bg-emerald-100 text-emerald-800"
+                        }`}
+                      >
+                        {lic.status}
+                      </span>
+                    </div>
+                    <span className="font-semibold text-violet-700">
+                      Asientos: {lic.used_seats} / {lic.total_seats} ({lic.available_seats}{" "}
+                      disponibles)
                     </span>
                   </div>
-                  <span className="font-semibold text-violet-700">
-                    Asientos: {lic.used_seats} / {lic.total_seats} ({lic.available_seats}{" "}
-                    disponibles)
-                  </span>
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={assignUserId}
-                    onChange={(e) => setAssignUserId(e.target.value)}
-                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
-                  >
-                    <option value="">Asignar asiento a usuario...</option>
-                    {users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.display_name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => handleAssignSeat(lic.id)}
-                    className="cursor-pointer rounded-full bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white"
-                  >
-                    Asignar asiento
-                  </button>
-                </div>
-
-                {lic.assignments.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {lic.assignments.map((a) => (
-                      <span
-                        key={a.id}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] text-slate-700"
-                      >
-                        {a.user_name || a.asset_tag}
-                        <button
-                          type="button"
-                          onClick={() => handleReleaseSeat(lic.id, a.id)}
-                          className="cursor-pointer text-slate-400 hover:text-red-600"
-                          title="Liberar asiento"
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={assignUserId}
+                      onChange={(e) => setAssignUserId(e.target.value)}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
+                    >
+                      <option value="">Asignar asiento a usuario...</option>
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.display_name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleAssignSeat(lic.id)}
+                      className="cursor-pointer rounded-full bg-slate-900 px-3 py-1 text-[11px] font-semibold text-white"
+                    >
+                      Asignar asiento
+                    </button>
                   </div>
-                )}
-              </div>
-            ))}
+
+                  {lic.assignments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {lic.assignments.map((a) => (
+                        <span
+                          key={a.id}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] text-slate-700"
+                        >
+                          {a.user_name || a.asset_tag}
+                          <button
+                            type="button"
+                            onClick={() => handleReleaseSeat(lic.id, a.id)}
+                            className="cursor-pointer text-slate-400 hover:text-red-600"
+                            title="Liberar asiento"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}

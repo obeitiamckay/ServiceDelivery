@@ -300,17 +300,22 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
         ("LOCATION",),
         ("VENDOR",),
         ("OWNER_NAME",),
+        ("OWNER_EMAIL",),
+        ("OWNER_USERNAME",),
         ("PURCHASE_DATE",),
         ("WARRANTY_MONTHS",),
         ("ERP_EXTERNAL_ID",),
         ("MARCA",),
         ("MODELO",),
         ("MAC_ADDRESS",),
+        ("FACTURA",),
+        ("REPARACIONES_COUNT",),
+        ("ULTIMA_REPARACION_FECHA",),
         ("NOTES",),
     ]
     mock_rows = [
         (
-            "AF-00508261001",
+            "9608",
             "CPU DELL OPTIPLEX 3090",
             "CPU",
             "EQUIPOS DE COMPUTACION",
@@ -318,17 +323,22 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
             "93BXQN3",
             "SISTEMAS",
             "DELL PANAMA",
-            "Admin Global",
+            "NOMBRE COMPLETO DISTINTO",
+            "admin@mayszl.com",
+            "admin",
             datetime(2024, 5, 10),
             36,
-            "00508261001",
+            "9608",
             "DELL",
             "OPTIPLEX 3090",
             "AA:BB:CC:DD:EE:01",
+            "23523",
+            2,
+            datetime(2025, 10, 1),
             "Equipo de pruebas",
         ),
         (
-            "AF-01105230002",
+            "9609",
             "RADIO MOTOROLA EP450",
             "RADIOS DE COMUNICACION",
             "EQUIPOS DE COMUNICACION",
@@ -337,11 +347,16 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
             "SEGURIDAD",
             "MOTOROLA",
             "Juan Perez",
+            None,
+            None,
             datetime(2023, 3, 1),
             12,
-            "01105230002",
+            "9609",
             "MOTOROLA",
             "EP450",
+            None,
+            "23415",
+            0,
             None,
             "En taller de reparación",
         ),
@@ -382,15 +397,34 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
         assert s2.json()["updated"] == 2
 
     db.expire_all()
-    a1 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "AF-00508261001"))
-    a2 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "AF-01105230002"))
+    a1 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "9608"))
+    a2 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "9609"))
     assert a1 is not None and a2 is not None
     assert a1.status == "activo"
+    assert a1.owner_user_id is not None  # matched via OWNER_EMAIL even when name differs
     assert a1.warranty_expires_at is not None and a1.warranty_expires_at.year == 2027
     assert a1.attributes["marca"] == "DELL"
+    assert a1.attributes["reparaciones_count"] == 2
     assert a2.status == "mantenimiento"
     assert a2.attributes["responsable_oracle"] == "Juan Perez"
     assert db.scalar(select(CmdbAssetType).where(CmdbAssetType.code == "cpu")) is not None
+
+    # List endpoint exposes owner_name, purchase_date & warranty_expires_at
+    listed = client.get(f"/api/v1/catalogs/{cat_id}/cmdb/assets", headers=hdr)
+    assert listed.status_code == 200
+    by_tag = {row["asset_tag"]: row for row in listed.json()}
+    assert by_tag["9608"]["owner_name"] == "Admin Global"
+    assert by_tag["9608"]["purchase_date"] is not None
+    assert by_tag["9608"]["warranty_expires_at"] is not None
+
+    # Export Excel endpoint returns valid .xlsx with filtered assets
+    exp = client.get(
+        f"/api/v1/catalogs/{cat_id}/cmdb/excel/export?only_with_mac=true", headers=hdr
+    )
+    assert exp.status_code == 200
+    wb_exp = load_workbook(io.BytesIO(exp.content))
+    ws_exp = wb_exp.active
+    assert ws_exp.max_row == 2  # header + 1 asset with MAC (9608)
 
     # 4. Autoconfig export (with & without secrets) and clean re-import
     exported_full = export_autoconfig(db, include_secrets=True)

@@ -842,6 +842,83 @@ def download_cmdb_excel_template(
     )
 
 
+@router.get("/catalogs/{catalog_id}/cmdb/excel/export")
+def export_cmdb_assets_excel(
+    catalog_id: uuid.UUID,
+    q: str | None = None,
+    status_filter: str | None = Query(default=None, alias="status"),
+    asset_type_code: str | None = None,
+    location: str | None = None,
+    year: int | None = None,
+    only_with_mac: bool = False,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("tickets.work")),
+) -> Response:
+    rows = db.execute(
+        select(CmdbAsset, User.display_name)
+        .outerjoin(User, User.id == CmdbAsset.owner_user_id)
+        .where(CmdbAsset.catalog_id == catalog_id)
+        .order_by(CmdbAsset.purchase_date.desc().nullslast(), CmdbAsset.asset_tag.asc())
+    ).all()
+
+    q_norm = (q or "").strip().lower()
+    serialized: list[dict[str, Any]] = []
+    for a, owner_name in rows:
+        if status_filter and status_filter != "all" and a.status != status_filter:
+            continue
+        if asset_type_code and asset_type_code != "all" and a.asset_type_code != asset_type_code:
+            continue
+        if location and location != "all" and (a.location or "") != location:
+            continue
+        if year and (not a.purchase_date or a.purchase_date.year != year):
+            continue
+        attrs = a.attributes or {}
+        if only_with_mac and not str(attrs.get("mac_address") or "").strip():
+            continue
+        if q_norm:
+            haystack = " ".join(
+                [
+                    a.asset_tag or "",
+                    a.name or "",
+                    a.serial_number or "",
+                    a.location or "",
+                    a.vendor or "",
+                    owner_name or "",
+                    str(attrs.get("marca") or ""),
+                    str(attrs.get("modelo") or ""),
+                    str(attrs.get("mac_address") or ""),
+                    str(attrs.get("factura") or ""),
+                    str(attrs.get("responsable_oracle") or ""),
+                ]
+            ).lower()
+            if q_norm not in haystack:
+                continue
+        serialized.append(
+            {
+                "asset_tag": a.asset_tag,
+                "name": a.name,
+                "asset_type_code": a.asset_type_code,
+                "status": a.status,
+                "serial_number": a.serial_number,
+                "location": a.location,
+                "vendor": a.vendor,
+                "owner_name": owner_name,
+                "purchase_date": a.purchase_date.isoformat() if a.purchase_date else None,
+                "warranty_expires_at": (
+                    a.warranty_expires_at.isoformat() if a.warranty_expires_at else None
+                ),
+                "attributes": attrs,
+            }
+        )
+
+    data = ExcelCmdbImportService.export_assets_bytes(serialized)
+    return Response(
+        content=data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="inventario_cmdb.xlsx"'},
+    )
+
+
 @router.post("/catalogs/{catalog_id}/cmdb/excel/preview")
 async def preview_cmdb_excel_import(
     catalog_id: uuid.UUID,
