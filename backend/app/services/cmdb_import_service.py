@@ -230,9 +230,9 @@ def default_oracle_connection_factory(cfg: CmdbOracleDbConfig) -> Any:
 class OracleCmdbService:
     def __init__(
         self,
-        connection_factory: Callable[[CmdbOracleDbConfig], Any] = default_oracle_connection_factory,
+        connection_factory: Callable[[CmdbOracleDbConfig], Any] | None = None,
     ) -> None:
-        self.connection_factory = connection_factory
+        self.connection_factory = connection_factory or default_oracle_connection_factory
 
     def test_and_preview(self, cfg: CmdbOracleDbConfig, *, limit: int = 8) -> dict[str, Any]:
         clean_sql = validate_readonly_oracle_sql(cfg.sql_query)

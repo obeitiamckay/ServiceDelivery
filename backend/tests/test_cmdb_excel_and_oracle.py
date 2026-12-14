@@ -293,24 +293,24 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
     mock_columns = [
         ("ASSET_TAG",),
         ("NAME",),
-        ("TIPO",),
+        ("ASSET_TYPE",),
         ("CLASE",),
-        ("ESTADO",),
+        ("STATUS",),
         ("SERIAL_NUMBER",),
-        ("UBICACION",),
-        ("PROVEEDOR",),
-        ("RESPONSABLE_NOMBRE",),
-        ("RESPONSABLE_EMAIL",),
-        ("FECHA_COMPRA",),
-        ("GARANTIA_MESES",),
+        ("LOCATION",),
+        ("VENDOR",),
+        ("OWNER_NAME",),
+        ("PURCHASE_DATE",),
+        ("WARRANTY_MONTHS",),
+        ("ERP_EXTERNAL_ID",),
         ("MARCA",),
         ("MODELO",),
         ("MAC_ADDRESS",),
-        ("NOTAS",),
+        ("NOTES",),
     ]
     mock_rows = [
         (
-            "00508261001",
+            "AF-00508261001",
             "CPU DELL OPTIPLEX 3090",
             "CPU",
             "EQUIPOS DE COMPUTACION",
@@ -319,16 +319,16 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
             "SISTEMAS",
             "DELL PANAMA",
             "Admin Global",
-            "admin@mayszl.com",
             datetime(2024, 5, 10),
             36,
+            "00508261001",
             "DELL",
             "OPTIPLEX 3090",
             "AA:BB:CC:DD:EE:01",
             "Equipo de pruebas",
         ),
         (
-            "01105230002",
+            "AF-01105230002",
             "RADIO MOTOROLA EP450",
             "RADIOS DE COMUNICACION",
             "EQUIPOS DE COMUNICACION",
@@ -337,9 +337,9 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
             "SEGURIDAD",
             "MOTOROLA",
             "Juan Perez",
-            None,
             datetime(2023, 3, 1),
             12,
+            "01105230002",
             "MOTOROLA",
             "EP450",
             None,
@@ -356,7 +356,10 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
     mock_conn.version = "11.2.0.4.0"
     mock_conn.cursor.return_value = mock_cursor
 
-    with patch("app.services.cmdb_import_service.OracleCmdbService._connect", return_value=mock_conn):
+    with patch(
+        "app.services.cmdb_import_service.default_oracle_connection_factory",
+        return_value=mock_conn,
+    ):
         t_res = client.post(
             "/api/v1/cmdb/oracle-db/test",
             headers=hdr,
@@ -364,8 +367,8 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
         )
         assert t_res.status_code == 200
         assert t_res.json()["ok"] is True
-        assert t_res.json()["oracle_version"] == "11.2.0.4.0"
-        assert len(t_res.json()["rows"]) == 2
+        assert t_res.json()["db_version"] == "11.2.0.4.0"
+        assert len(t_res.json()["sample_rows"]) == 2
 
         s1 = client.post(f"/api/v1/cmdb/oracle-db/{cfg_id}/sync", headers=hdr)
         assert s1.status_code == 200
@@ -379,8 +382,8 @@ def test_oracle_db_connector_crud_preview_sync_and_autoconfig(db):
         assert s2.json()["updated"] == 2
 
     db.expire_all()
-    a1 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "00508261001"))
-    a2 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "01105230002"))
+    a1 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "AF-00508261001"))
+    a2 = db.scalar(select(CmdbAsset).where(CmdbAsset.asset_tag == "AF-01105230002"))
     assert a1 is not None and a2 is not None
     assert a1.status == "activo"
     assert a1.warranty_expires_at is not None and a1.warranty_expires_at.year == 2027
