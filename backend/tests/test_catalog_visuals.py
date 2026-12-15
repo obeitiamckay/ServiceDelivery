@@ -5,12 +5,14 @@ from __future__ import annotations
 import uuid
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import select, text
 
 from app.core.security import create_access_token
 from app.db.models import ServiceCatalog, ServiceCatalogItem, User
+from app.db.session import SessionLocal
+from app.main import app
 from app.services.autoconfig_service import export_autoconfig, import_autoconfig
 from app.services.catalog_visuals_service import (
     _sanitize_svg,
@@ -19,7 +21,43 @@ from app.services.catalog_visuals_service import (
 from app.services.rbac_service import RbacService
 
 
-def _make_admin_headers(db: Session, catalog_id: uuid.UUID) -> dict[str, str]:
+def _clean_db(session):
+    session.execute(
+        text(
+            "TRUNCATE TABLE ticket_relations, ticket_tasks, ticket_worklogs, "
+            "ticket_attachments, ticket_comments, tickets, ticket_sequences, "
+            "support_group_members, support_groups, sla_policies, status_transitions, "
+            "priority_matrix, onboarding_wizard_state, config_audit_logs, "
+            "email_templates, email_channels, automation_rules, email_outbox, "
+            "in_app_notifications, service_catalog_items, ad_rooms, ad_computers, "
+            "user_catalog_roles, ad_group_role_mappings, ad_domains, users, roles, "
+            "wizard_progress, dynamic_fields, ticket_categories, ticket_priorities, "
+            "ticket_statuses, catalog_schedules, lifecycle_audit_events, media_objects, "
+            "service_catalogs, system_settings RESTART IDENTITY CASCADE"
+        )
+    )
+    session.commit()
+
+
+@pytest.fixture()
+def db():
+    session = SessionLocal()
+    try:
+        _clean_db(session)
+        yield session
+    finally:
+        session.rollback()
+        session.close()
+
+
+def _bootstrap_catalog_and_admin(db):
+    catalog = ServiceCatalog(
+        slug=f"ti-{uuid.uuid4().hex[:6]}",
+        name="Mesa TI",
+        department_code="TI",
+    )
+    db.add(catalog)
+    db.flush()
     user = User(
         upn=f"admin-vis-{uuid.uuid4().hex[:6]}@mayszl.local",
         display_name="Admin Visuales",
@@ -28,10 +66,11 @@ def _make_admin_headers(db: Session, catalog_id: uuid.UUID) -> dict[str, str]:
     )
     db.add(user)
     db.flush()
+    RbacService(db).seed_system_roles()
     RbacService(db).assign_user_role(user_id=user.id, role_code="admin_global", catalog_id=None)
     db.commit()
     token = create_access_token(user_id=user.id, upn=user.upn)
-    return {"Authorization": f"Bearer {token}"}
+    return catalog, {"Authorization": f"Bearer {token}"}
 
 
 def test_suggest_visual_spanish_keywords() -> None:
@@ -52,10 +91,9 @@ def test_svg_sanitizer_strips_scripts() -> None:
     assert "<circle" in clean
 
 
-def test_import_rejects_untrusted_hosts(client: TestClient, db_session: Session) -> None:
-    catalog = db_session.scalar(select(ServiceCatalog).limit(1))
-    assert catalog is not None
-    headers = _make_admin_headers(db_session, catalog.id)
+def test_import_rejects_untrusted_hosts(db) -> None:
+    catalog, headers = _bootstrap_catalog_and_admin(db)
+    client = TestClient(app)
 
     for bad_url in [
         "http://api.iconify.design/fluent-color/laptop-24.svg",
@@ -70,12 +108,9 @@ def test_import_rejects_untrusted_hosts(client: TestClient, db_session: Session)
         assert r.status_code == 400
 
 
-def test_import_iconify_svg_cache_and_catalog_item_crud(
-    client: TestClient, db_session: Session
-) -> None:
-    catalog = db_session.scalar(select(ServiceCatalog).limit(1))
-    assert catalog is not None
-    headers = _make_admin_headers(db_session, catalog.id)
+def test_import_iconify_svg_cache_and_catalog_item_crud(db) -> None:
+    catalog, headers = _bootstrap_catalog_and_admin(db)
+    client = TestClient(app)
 
     mock_resp = MagicMock()
     mock_resp.status_code = 200
@@ -148,7 +183,7 @@ def test_import_iconify_svg_cache_and_catalog_item_crud(
     assert auto_res.json()["total_items"] >= 1
 
     # Verify autoconfig export includes image_media_blob and restores cleanly
-    exported = export_autoconfig(db_session, include_secrets=False)
+    exported = export_autoconfig(db, include_secrets=False)
     cat_block = next(c for c in exported["catalogs"] if c["slug"] == catalog.slug)
     svc_entry = next(s for s in cat_block["service_catalog_items"] if s["name"] == "Impresora Zebra Bodega")
     assert svc_entry["visual_style"] == "banner"
@@ -157,14 +192,14 @@ def test_import_iconify_svg_cache_and_catalog_item_crud(
     assert svc_entry["image_media_blob"]["mime_type"] == "image/svg+xml"
 
     # Clear media id on item and re-apply autoconfig -> blob should be restored
-    item_row = db_session.scalar(
+    item_row = db.scalar(
         select(ServiceCatalogItem).where(ServiceCatalogItem.id == uuid.UUID(created["id"]))
     )
     assert item_row is not None
     item_row.image_media_id = None
-    db_session.commit()
+    db.commit()
 
-    import_autoconfig(db_session, exported)
-    db_session.refresh(item_row)
+    import_autoconfig(db, exported)
+    db.refresh(item_row)
     assert item_row.image_media_id is not None
     assert item_row.visual_style == "banner"
