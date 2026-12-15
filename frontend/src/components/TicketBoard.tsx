@@ -2721,6 +2721,7 @@ export function TicketBoard({
                     )}
                   </div>
                   <TicketProductivityPanel
+                    catalogId={catalogId}
                     ticketId={selected.id}
                     token={token}
                     allTickets={tickets}
@@ -2742,6 +2743,7 @@ export function TicketBoard({
               {/* TAB 3: TAREAS Y WORKLOG */}
               {detailTab === "tasks" && (
                 <TicketProductivityPanel
+                  catalogId={catalogId}
                   ticketId={selected.id}
                   token={token}
                   allTickets={tickets}

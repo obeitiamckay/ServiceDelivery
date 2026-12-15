@@ -217,3 +217,20 @@ def test_typed_ticket_relations_with_direction_notes_and_audit(db):
     )
     assert del_res.status_code == 200
     assert del_res.json()["relations"] == []
+
+    # Autocomplete search finds t2 by title/number and excludes t1
+    s_by_title = client.get(
+        f"/api/v1/catalogs/{cat_id}/tickets/search?q=punto+de+red&exclude_ticket_id={t1['id']}",
+        headers=admin_hdr,
+    )
+    assert s_by_title.status_code == 200
+    rows = s_by_title.json()
+    assert len(rows) == 1
+    assert rows[0]["ticket_number"] == t2["ticket_number"]
+
+    s_by_num = client.get(
+        f"/api/v1/catalogs/{cat_id}/tickets/search?q={t2['ticket_number']}",
+        headers=admin_hdr,
+    )
+    assert s_by_num.status_code == 200
+    assert s_by_num.json()[0]["id"] == t2["id"]

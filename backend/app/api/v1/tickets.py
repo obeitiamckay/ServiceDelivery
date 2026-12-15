@@ -404,6 +404,55 @@ def list_tickets(
     return [_serialize_ticket(t, db=db) for t in tickets]
 
 
+@router.get("/catalogs/{catalog_id}/tickets/search")
+def search_tickets_autocomplete(
+    catalog_id: uuid.UUID,
+    q: str = "",
+    exclude_ticket_id: uuid.UUID | None = None,
+    limit: int = 15,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    """Fast server-side ticket autocomplete (scales to tens of thousands of tickets)."""
+    safe_limit = max(1, min(limit, 50))
+    needle = (q or "").strip()
+
+    stmt = (
+        select(Ticket, SupportGroup.name, User.display_name)
+        .outerjoin(SupportGroup, SupportGroup.id == Ticket.support_group_id)
+        .outerjoin(User, User.id == Ticket.requester_id)
+        .where(Ticket.catalog_id == catalog_id)
+    )
+    if exclude_ticket_id is not None:
+        stmt = stmt.where(Ticket.id != exclude_ticket_id)
+
+    if needle:
+        pattern = f"%{needle}%"
+        stmt = stmt.where(
+            or_(
+                Ticket.ticket_number.ilike(pattern),
+                Ticket.title.ilike(pattern),
+                SupportGroup.name.ilike(pattern),
+                User.display_name.ilike(pattern),
+                User.email.ilike(pattern),
+            )
+        )
+
+    rows = db.execute(stmt.order_by(Ticket.created_at.desc()).limit(safe_limit)).all()
+    return [
+        {
+            "id": str(t.id),
+            "ticket_number": t.ticket_number,
+            "title": t.title,
+            "status_code": t.status_code,
+            "priority_code": t.priority_code,
+            "support_group_name": grp_name,
+            "requester_name": req_name,
+        }
+        for t, grp_name, req_name in rows
+    ]
+
+
 @router.post("/catalogs/{catalog_id}/tickets", status_code=status.HTTP_201_CREATED)
 def create_ticket(
     catalog_id: uuid.UUID,

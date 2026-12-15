@@ -9,6 +9,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { TicketAutocompletePicker, type TicketOption } from "./TicketAutocompletePicker";
 
 interface TaskItem {
   id: string;
@@ -105,6 +106,7 @@ interface CsatInfo {
 }
 
 interface TicketProductivityPanelProps {
+  catalogId: string;
   ticketId: string;
   token: string;
   allTickets: Array<{
@@ -120,9 +122,9 @@ interface TicketProductivityPanelProps {
 }
 
 export function TicketProductivityPanel({
+  catalogId,
   ticketId,
   token,
-  allTickets,
   users,
   initialSubTab,
   onSelectTicket,
@@ -151,14 +153,14 @@ export function TicketProductivityPanel({
   const [wlDesc, setWlDesc] = useState("");
   const [wlBillable, setWlBillable] = useState(false);
 
-  // Relations & merge
-  const [parentPick, setParentPick] = useState("");
-  const [relPick, setRelPick] = useState("");
+  // Relations & merge (server-side autocomplete pickers — scales to 10,000+ tickets)
+  const [parentPick, setParentPick] = useState<TicketOption | null>(null);
+  const [relPick, setRelPick] = useState<TicketOption | null>(null);
   const [relType, setRelType] = useState<
     "depends_on" | "blocks" | "caused_by" | "duplicate_of" | "related"
   >("depends_on");
   const [relNotes, setRelNotes] = useState("");
-  const [mergeTargetId, setMergeTargetId] = useState("");
+  const [mergeTarget, setMergeTarget] = useState<TicketOption | null>(null);
   const [mergeReason, setMergeReason] = useState("");
 
   // CSAT
@@ -176,7 +178,7 @@ export function TicketProductivityPanel({
       setTasks(tRows);
       setWorklogs(wlData);
       setRels(relData);
-      setParentPick(relData.parent?.id ?? "");
+      setParentPick(relData.parent ? { ...relData.parent } : null);
       setCsat(csatData);
     } catch {
       // ignore background load error
@@ -254,7 +256,7 @@ export function TicketProductivityPanel({
     try {
       await apiFetch(`/api/v1/tickets/${ticketId}/parent`, token, {
         method: "PATCH",
-        body: JSON.stringify({ parent_ticket_id: parentPick || null }),
+        body: JSON.stringify({ parent_ticket_id: parentPick?.id || null }),
       });
       setNotice("Relación padre/hijo actualizada.");
       await loadAll();
@@ -271,12 +273,12 @@ export function TicketProductivityPanel({
       await apiFetch(`/api/v1/tickets/${ticketId}/relations`, token, {
         method: "POST",
         body: JSON.stringify({
-          target_ticket_id: relPick,
+          target_ticket_id: relPick.id,
           relation_type: relType,
           notes: relNotes.trim() || null,
         }),
       });
-      setRelPick("");
+      setRelPick(null);
       setRelNotes("");
       setNotice("Vínculo entre tickets registrado.");
       await loadAll();
@@ -301,8 +303,8 @@ export function TicketProductivityPanel({
   };
 
   const handleMerge = async () => {
-    if (!mergeTargetId || !mergeReason.trim()) {
-      setErr("Selecciona el ticket principal e indica el motivo de fusión.");
+    if (!mergeTarget || !mergeReason.trim()) {
+      setErr("Busca y selecciona el ticket principal e indica el motivo de fusión.");
       return;
     }
     setErr(null);
@@ -310,12 +312,12 @@ export function TicketProductivityPanel({
       await apiFetch(`/api/v1/tickets/${ticketId}/merge`, token, {
         method: "POST",
         body: JSON.stringify({
-          target_ticket_id: mergeTargetId,
+          target_ticket_id: mergeTarget.id,
           reason: mergeReason.trim(),
         }),
       });
       setMergeReason("");
-      setMergeTargetId("");
+      setMergeTarget(null);
       setNotice("Ticket fusionado y cerrado como duplicado.");
       await loadAll();
       onTicketMutated();
@@ -342,7 +344,6 @@ export function TicketProductivityPanel({
   const openTasksCount = tasks.filter(
     (t) => t.status === "pendiente" || t.status === "en_progreso"
   ).length;
-  const otherTickets = allTickets.filter((t) => t.id !== ticketId);
 
   return (
     <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/40 p-3 text-xs">
@@ -552,26 +553,29 @@ export function TicketProductivityPanel({
           )}
 
           {/* Parent */}
-          <div className="flex items-center gap-1.5">
-            <select
-              value={parentPick}
-              onChange={(e) => setParentPick(e.target.value)}
-              className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
-            >
-              <option value="">Ticket padre: ninguno</option>
-              {otherTickets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Padre: {t.ticket_number} — {t.title}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={handleSetParent}
-              className="cursor-pointer rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700"
-            >
-              Guardar padre
-            </button>
+          <div className="space-y-1">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              Ticket padre (agrupación padre / hijo)
+            </p>
+            <div className="flex items-center gap-1.5">
+              <div className="flex-1">
+                <TicketAutocompletePicker
+                  catalogId={catalogId}
+                  token={token}
+                  excludeTicketId={ticketId}
+                  value={parentPick}
+                  onChange={setParentPick}
+                  placeholder="Buscar ticket padre por # (INC-0001), título o solicitante..."
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleSetParent}
+                className="cursor-pointer rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Guardar padre
+              </button>
+            </div>
           </div>
 
           {(rels?.children ?? []).length > 0 && (
@@ -614,19 +618,14 @@ export function TicketProductivityPanel({
                   </option>
                 ))}
               </select>
-              <select
+              <TicketAutocompletePicker
+                catalogId={catalogId}
+                token={token}
+                excludeTicketId={ticketId}
                 value={relPick}
-                onChange={(e) => setRelPick(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
-              >
-                <option value="">Seleccionar ticket destino...</option>
-                {otherTickets.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.ticket_number} — {t.title}
-                    {t.support_group_name ? ` [${t.support_group_name}]` : ""}
-                  </option>
-                ))}
-              </select>
+                onChange={setRelPick}
+                placeholder="Buscar ticket por #, título, solicitante o área..."
+              />
             </div>
             <div className="flex gap-1.5">
               <input
@@ -704,18 +703,15 @@ export function TicketProductivityPanel({
               <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-900">
                 <GitMerge className="h-3.5 w-3.5" /> Fusionar este ticket como duplicado
               </p>
-              <select
-                value={mergeTargetId}
-                onChange={(e) => setMergeTargetId(e.target.value)}
-                className="w-full rounded-xl border border-rose-200 bg-white px-2.5 py-1 text-[11px]"
-              >
-                <option value="">Ticket principal destino...</option>
-                {otherTickets.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.ticket_number} — {t.title}
-                  </option>
-                ))}
-              </select>
+              <TicketAutocompletePicker
+                catalogId={catalogId}
+                token={token}
+                excludeTicketId={ticketId}
+                value={mergeTarget}
+                onChange={setMergeTarget}
+                accent="rose"
+                placeholder="Buscar ticket principal destino por #, título o solicitante..."
+              />
               <div className="flex gap-1.5">
                 <input
                   value={mergeReason}
