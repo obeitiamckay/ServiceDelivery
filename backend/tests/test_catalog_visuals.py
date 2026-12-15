@@ -58,10 +58,12 @@ def _bootstrap_catalog_and_admin(db):
     )
     db.add(catalog)
     db.flush()
+    suffix = uuid.uuid4().hex[:6]
     user = User(
-        upn=f"admin-vis-{uuid.uuid4().hex[:6]}@mayszl.local",
+        username=f"adminvis{suffix}",
+        upn=f"admin-vis-{suffix}@mayszl.local",
         display_name="Admin Visuales",
-        email=f"admin-vis-{uuid.uuid4().hex[:6]}@mayszl.local",
+        email=f"admin-vis-{suffix}@mayszl.local",
     )
     db.add(user)
     db.flush()
