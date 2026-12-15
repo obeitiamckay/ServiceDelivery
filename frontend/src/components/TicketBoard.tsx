@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -7,14 +7,17 @@ import {
   Clock,
   Columns2,
   Database,
+  Download,
   Flag,
   Globe,
   History,
+  Image as ImageIcon,
   ListChecks,
   Lock,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Paperclip,
   PauseCircle,
   Plus,
   RotateCcw,
@@ -24,6 +27,7 @@ import {
   Table2,
   Upload,
   Users,
+  X,
 } from "lucide-react";
 import { apiFetch } from "../lib/api";
 import { TicketProductivityPanel } from "./TicketProductivityPanel";
@@ -350,6 +354,14 @@ export function TicketBoard({
       body: string;
       is_internal: boolean;
       created_at: string;
+      attachments?: Array<{
+        id: string;
+        media_id: string;
+        filename: string;
+        mime_type: string;
+        size_bytes: number;
+        download_url: string;
+      }>;
     }>
   >([]);
   const [cannedResponses, setCannedResponses] = useState<
@@ -405,6 +417,11 @@ export function TicketBoard({
   const [assignGroupId, setAssignGroupId] = useState("");
   const [commentBody, setCommentBody] = useState("");
   const [commentInternal, setCommentInternal] = useState(false);
+  const [commentFiles, setCommentFiles] = useState<Array<{ file: File; previewUrl: string | null }>>([]);
+  const [commentDragging, setCommentDragging] = useState(false);
+  const [commentUploading, setCommentUploading] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; filename: string } | null>(null);
+  const commentFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [triageCategoryId, setTriageCategoryId] = useState("");
   const [triageImpact, setTriageImpact] = useState<"alto" | "medio" | "bajo">("medio");
@@ -927,17 +944,103 @@ export function TicketBoard({
     }
   };
 
+  const addFilesToComment = (rawFiles: FileList | File[]) => {
+    const incoming = Array.from(rawFiles);
+    if (incoming.length === 0) return;
+    const prepared = incoming.map((orig) => {
+      let f = orig;
+      if (!f.name || f.name === "image.png" || f.name === "blob") {
+        const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+        const stamp = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+        f = new File([orig], `captura_${stamp}_${Math.floor(Math.random() * 1000)}.${ext}`, {
+          type: orig.type || "image/png",
+        });
+      }
+      const previewUrl = f.type.startsWith("image/") ? URL.createObjectURL(f) : null;
+      return { file: f, previewUrl };
+    });
+    setCommentFiles((prev) => [...prev, ...prepared]);
+  };
+
+  const removeCommentFile = (idx: number) => {
+    setCommentFiles((prev) => {
+      const target = prev[idx];
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
+  const handleCommentPaste = (e: React.ClipboardEvent) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const pastedFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === "file") {
+        const f = it.getAsFile();
+        if (f) pastedFiles.push(f);
+      }
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      addFilesToComment(pastedFiles);
+    }
+  };
+
+  const handleCommentDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setCommentDragging(false);
+    if (e.dataTransfer?.files?.length) {
+      addFilesToComment(e.dataTransfer.files);
+    }
+  };
+
   const handleAddComment = async () => {
-    if (!selected || !commentBody.trim()) return;
+    if (!selected || (!commentBody.trim() && commentFiles.length === 0) || commentUploading) return;
+    setCommentUploading(true);
+    setTransitionError(null);
     try {
-      await apiFetch(`/api/v1/tickets/${selected.id}/comments`, token, {
-        method: "POST",
-        body: JSON.stringify({ body: commentBody.trim(), is_internal: commentInternal }),
+      const created = await apiFetch<{ id: string }>(
+        `/api/v1/tickets/${selected.id}/comments`,
+        token,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            body: commentBody.trim() || "Evidencia adjunta",
+            is_internal: commentInternal,
+          }),
+        }
+      );
+      if (commentFiles.length > 0) {
+        for (const item of commentFiles) {
+          const fd = new FormData();
+          fd.append("file", item.file);
+          fd.append("comment_id", created.id);
+          fd.append("is_internal", commentInternal ? "true" : "false");
+          const resp = await fetch(`/api/v1/tickets/${selected.id}/attachments`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` },
+            body: fd,
+          });
+          if (!resp.ok) {
+            const errJson = await resp.json().catch(() => ({}));
+            throw new Error(
+              errJson.detail || `Error subiendo adjunto '${item.file.name}'`
+            );
+          }
+        }
+      }
+      commentFiles.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       });
+      setCommentFiles([]);
       setCommentBody("");
+      if (commentFileInputRef.current) commentFileInputRef.current.value = "";
       loadTicketDetail(selected.id);
     } catch (e) {
       setTransitionError(e instanceof Error ? e.message : "No se pudo agregar el comentario");
+    } finally {
+      setCommentUploading(false);
     }
   };
 
@@ -2623,6 +2726,11 @@ export function TicketBoard({
                     allTickets={tickets}
                     users={users}
                     initialSubTab="links"
+                    onSelectTicket={(tid) => {
+                      const found = tickets.find((t) => t.id === tid);
+                      if (found) setSelected(found);
+                      loadTicketDetail(tid);
+                    }}
                     onTicketMutated={() => {
                       loadTickets();
                       loadTicketDetail(selected.id);
@@ -2679,11 +2787,11 @@ export function TicketBoard({
                 )}
               </div>
               {comments.length > 0 && (
-                <div className="max-h-48 space-y-2 overflow-y-auto">
+                <div className="max-h-96 space-y-2.5 overflow-y-auto pr-1">
                   {comments.map((c) => (
                     <div
                       key={c.id}
-                      className={`rounded-xl px-3 py-2 text-[11px] ${
+                      className={`rounded-xl px-3 py-2.5 text-[11px] ${
                         c.is_internal
                           ? "border-2 border-amber-300 bg-amber-50/90 text-amber-950"
                           : "border border-sky-100 bg-sky-50/40 text-slate-800"
@@ -2713,47 +2821,205 @@ export function TicketBoard({
                         </span>
                       </div>
                       <p className="whitespace-pre-wrap">{c.body}</p>
+                      {c.attachments && c.attachments.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {c.attachments.map((att) =>
+                            att.mime_type.startsWith("image/") ? (
+                              <button
+                                key={att.id}
+                                type="button"
+                                onClick={() =>
+                                  setLightboxImage({
+                                    url: att.download_url,
+                                    filename: att.filename,
+                                  })
+                                }
+                                className="group relative cursor-pointer overflow-hidden rounded-lg border border-slate-200 bg-white shadow-2xs transition hover:ring-2 hover:ring-violet-400"
+                                title={`Ampliar ${att.filename}`}
+                              >
+                                <img
+                                  src={att.download_url}
+                                  alt={att.filename}
+                                  className="h-20 w-28 object-cover"
+                                />
+                                <span className="block max-w-[112px] truncate px-1.5 py-0.5 text-[9px] text-slate-500">
+                                  {att.filename}
+                                </span>
+                              </button>
+                            ) : (
+                              <a
+                                key={att.id}
+                                href={att.download_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[10px] font-medium text-indigo-700 hover:bg-indigo-50"
+                              >
+                                <Paperclip className="h-3 w-3" />
+                                <span className="max-w-[160px] truncate">{att.filename}</span>
+                              </a>
+                            )
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
               )}
-              <textarea
-                rows={2}
-                placeholder={
-                  commentInternal
-                    ? "Escribe una nota interna privada (invisible para el usuario final)..."
-                    : "Escribe una respuesta pública visible para el solicitante..."
-                }
-                value={commentBody}
-                onChange={(e) => setCommentBody(e.target.value)}
-                className={`w-full rounded-xl border px-3 py-1.5 text-xs ${
-                  commentInternal
+
+              {/* Composer with Clipboard Paste (Ctrl+V), Drag & Drop, and File Picker */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setCommentDragging(true);
+                }}
+                onDragLeave={() => setCommentDragging(false)}
+                onDrop={handleCommentDrop}
+                onPaste={handleCommentPaste}
+                className={`space-y-2 rounded-xl border p-2 transition ${
+                  commentDragging
+                    ? "border-2 border-dashed border-violet-500 bg-violet-50/60"
+                    : commentInternal
                     ? "border-amber-300 bg-amber-50/40"
                     : "border-slate-200 bg-white"
                 }`}
-              />
-              <div className="flex items-center justify-between">
-                <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={commentInternal}
-                    onChange={(e) => setCommentInternal(e.target.checked)}
-                  />
-                  <Lock className="h-3 w-3 text-amber-600" />
-                  Nota interna privada (solo agentes)
-                </label>
-                <button
-                  type="button"
-                  onClick={handleAddComment}
-                  className={`cursor-pointer rounded-full px-3.5 py-1 text-[11px] font-semibold ${
+              >
+                <textarea
+                  rows={2}
+                  placeholder={
                     commentInternal
-                      ? "bg-amber-600 text-white hover:bg-amber-700"
-                      : "bg-slate-900 text-white hover:bg-slate-800"
-                  }`}
-                >
-                  {commentInternal ? "Guardar nota interna" : "Enviar respuesta pública"}
-                </button>
+                      ? "Escribe una nota interna privada... (Puedes pegar capturas con Ctrl+V o arrastrar imágenes aquí)"
+                      : "Escribe una respuesta pública... (Puedes pegar capturas con Ctrl+V o arrastrar imágenes aquí)"
+                  }
+                  value={commentBody}
+                  onChange={(e) => setCommentBody(e.target.value)}
+                  className="w-full resize-y bg-transparent px-1.5 py-1 text-xs focus:outline-none"
+                />
+
+                {commentFiles.length > 0 && (
+                  <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-2">
+                    {commentFiles.map((item, idx) => (
+                      <div
+                        key={`${item.file.name}-${idx}`}
+                        className="relative flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white p-1 pr-6 shadow-2xs"
+                      >
+                        {item.previewUrl ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.file.name}
+                            className="h-12 w-16 rounded object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-12 items-center justify-center rounded bg-slate-100 text-slate-500">
+                            <Paperclip className="h-4 w-4" />
+                          </div>
+                        )}
+                        <div className="max-w-[120px] text-[10px]">
+                          <p className="truncate font-semibold text-slate-800">{item.file.name}</p>
+                          <p className="text-slate-400">
+                            {(item.file.size / 1024).toFixed(0)} KB
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeCommentFile(idx)}
+                          className="absolute right-1 top-1 cursor-pointer rounded-full bg-slate-100 p-0.5 text-slate-500 hover:bg-red-100 hover:text-red-600"
+                          title="Quitar archivo"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={commentInternal}
+                        onChange={(e) => setCommentInternal(e.target.checked)}
+                      />
+                      <Lock className="h-3 w-3 text-amber-600" />
+                      Nota interna privada (solo agentes)
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100">
+                      <ImageIcon className="h-3.5 w-3.5 text-violet-600" />
+                      <span>Adjuntar imagen / archivo</span>
+                      <input
+                        ref={commentFileInputRef}
+                        type="file"
+                        multiple
+                        accept="image/*,.pdf,.docx,.xlsx,.csv,.txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          if (e.target.files?.length) addFilesToComment(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                    <span className="hidden text-[10px] text-slate-400 sm:inline">
+                      Tip: pega capturas directo con Ctrl+V o arrastra aquí
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={commentUploading || (!commentBody.trim() && commentFiles.length === 0)}
+                    onClick={handleAddComment}
+                    className={`cursor-pointer rounded-full px-3.5 py-1 text-[11px] font-semibold disabled:opacity-50 ${
+                      commentInternal
+                        ? "bg-amber-600 text-white hover:bg-amber-700"
+                        : "bg-slate-900 text-white hover:bg-slate-800"
+                    }`}
+                  >
+                    {commentUploading
+                      ? "Subiendo..."
+                      : commentInternal
+                      ? `Guardar nota interna${commentFiles.length ? ` (${commentFiles.length})` : ""}`
+                      : `Enviar respuesta pública${commentFiles.length ? ` (${commentFiles.length})` : ""}`}
+                  </button>
+                </div>
               </div>
+
+              {/* Lightbox Modal for full-size image inspection */}
+              {lightboxImage && (
+                <div
+                  onClick={() => setLightboxImage(null)}
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/80 p-4 backdrop-blur-xs"
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="max-h-[90vh] max-w-4xl space-y-2 rounded-2xl bg-white p-3 shadow-2xl"
+                  >
+                    <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-2">
+                      <span className="truncate text-xs font-semibold text-slate-800">
+                        {lightboxImage.filename}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <a
+                          href={lightboxImage.url}
+                          download={lightboxImage.filename}
+                          className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-200"
+                        >
+                          <Download className="h-3 w-3" /> Descargar
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImage(null)}
+                          className="cursor-pointer rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                    <img
+                      src={lightboxImage.url}
+                      alt={lightboxImage.filename}
+                      className="max-h-[76vh] w-auto rounded-lg object-contain"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {selected.status_code === "resuelto" && (

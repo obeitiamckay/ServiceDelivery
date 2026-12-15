@@ -38,11 +38,53 @@ interface RelationsBundle {
   relations: Array<{
     id: string;
     relation_type: string;
+    display_label?: string;
+    direction?: "outgoing" | "incoming";
+    notes?: string | null;
     ticket_id: string;
     ticket_number: string;
     title: string;
     status_code: string;
+    priority_code?: string;
+    support_group_name?: string | null;
   }>;
+}
+
+const RELATION_TYPE_OPTIONS: Array<{
+  value: "depends_on" | "blocks" | "caused_by" | "duplicate_of" | "related";
+  label: string;
+  badgeClass: string;
+}> = [
+  {
+    value: "depends_on",
+    label: "Depende de (otra área / departamento)",
+    badgeClass: "bg-amber-100 text-amber-900",
+  },
+  {
+    value: "blocks",
+    label: "Bloquea a (requerido por otro ticket)",
+    badgeClass: "bg-orange-100 text-orange-900",
+  },
+  {
+    value: "caused_by",
+    label: "Causado por",
+    badgeClass: "bg-red-100 text-red-800",
+  },
+  {
+    value: "duplicate_of",
+    label: "Duplicado de (solo referencia)",
+    badgeClass: "bg-rose-100 text-rose-800",
+  },
+  {
+    value: "related",
+    label: "Relacionado con",
+    badgeClass: "bg-indigo-100 text-indigo-800",
+  },
+];
+
+function relationBadgeClass(relType: string): string {
+  const found = RELATION_TYPE_OPTIONS.find((o) => o.value === relType);
+  return found ? found.badgeClass : "bg-slate-100 text-slate-700";
 }
 
 interface CsatInfo {
@@ -65,9 +107,15 @@ interface CsatInfo {
 interface TicketProductivityPanelProps {
   ticketId: string;
   token: string;
-  allTickets: Array<{ id: string; ticket_number: string; title: string }>;
+  allTickets: Array<{
+    id: string;
+    ticket_number: string;
+    title: string;
+    support_group_name?: string | null;
+  }>;
   users: Array<{ id: string; display_name: string }>;
   initialSubTab?: "tasks" | "worklog" | "links" | "csat";
+  onSelectTicket?: (ticketId: string) => void;
   onTicketMutated: () => void;
 }
 
@@ -77,6 +125,7 @@ export function TicketProductivityPanel({
   allTickets,
   users,
   initialSubTab,
+  onSelectTicket,
   onTicketMutated,
 }: TicketProductivityPanelProps) {
   const [subTab, setSubTab] = useState<"tasks" | "worklog" | "links" | "csat">(
@@ -105,6 +154,10 @@ export function TicketProductivityPanel({
   // Relations & merge
   const [parentPick, setParentPick] = useState("");
   const [relPick, setRelPick] = useState("");
+  const [relType, setRelType] = useState<
+    "depends_on" | "blocks" | "caused_by" | "duplicate_of" | "related"
+  >("depends_on");
+  const [relNotes, setRelNotes] = useState("");
   const [mergeTargetId, setMergeTargetId] = useState("");
   const [mergeReason, setMergeReason] = useState("");
 
@@ -213,15 +266,37 @@ export function TicketProductivityPanel({
   const handleAddRelation = async () => {
     if (!relPick) return;
     setErr(null);
+    setNotice(null);
     try {
       await apiFetch(`/api/v1/tickets/${ticketId}/relations`, token, {
         method: "POST",
-        body: JSON.stringify({ target_ticket_id: relPick, relation_type: "related" }),
+        body: JSON.stringify({
+          target_ticket_id: relPick,
+          relation_type: relType,
+          notes: relNotes.trim() || null,
+        }),
       });
       setRelPick("");
+      setRelNotes("");
+      setNotice("Vínculo entre tickets registrado.");
       await loadAll();
+      onTicketMutated();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Error vinculando ticket");
+    }
+  };
+
+  const handleDeleteRelation = async (relationId: string) => {
+    setErr(null);
+    try {
+      await apiFetch(`/api/v1/tickets/${ticketId}/relations/${relationId}`, token, {
+        method: "DELETE",
+      });
+      setNotice("Vínculo eliminado.");
+      await loadAll();
+      onTicketMutated();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Error eliminando vínculo");
     }
   };
 
@@ -513,42 +588,115 @@ export function TicketProductivityPanel({
             </div>
           )}
 
-          {/* Related */}
-          <div className="flex items-center gap-1.5">
-            <select
-              value={relPick}
-              onChange={(e) => setRelPick(e.target.value)}
-              className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-[11px]"
-            >
-              <option value="">Relacionar con otro ticket...</option>
-              {otherTickets.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.ticket_number} — {t.title}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={handleAddRelation}
-              className="cursor-pointer rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700"
-            >
-              Relacionar
-            </button>
-          </div>
-
-          {(rels?.relations ?? []).map((r) => (
-            <div
-              key={r.id}
-              className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1 text-[11px] ring-1 ring-slate-200"
-            >
-              <span>
-                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase">
-                  {r.relation_type}
-                </span>{" "}
-                <strong className="font-mono text-violet-700">{r.ticket_number}</strong> {r.title}
-              </span>
+          {/* Typed Ticket Links (Dependency, Area, Cause, Duplicate, Related) */}
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <p className="text-[11px] font-semibold text-slate-800">
+              Vincular con otro ticket (Dependencia entre áreas, Causa, Duplicado o Relación)
+            </p>
+            <div className="grid gap-1.5 sm:grid-cols-2">
+              <select
+                value={relType}
+                onChange={(e) =>
+                  setRelType(
+                    e.target.value as
+                      | "depends_on"
+                      | "blocks"
+                      | "caused_by"
+                      | "duplicate_of"
+                      | "related"
+                  )
+                }
+                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-800"
+              >
+                {RELATION_TYPE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={relPick}
+                onChange={(e) => setRelPick(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+              >
+                <option value="">Seleccionar ticket destino...</option>
+                {otherTickets.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.ticket_number} — {t.title}
+                    {t.support_group_name ? ` [${t.support_group_name}]` : ""}
+                  </option>
+                ))}
+              </select>
             </div>
-          ))}
+            <div className="flex gap-1.5">
+              <input
+                value={relNotes}
+                onChange={(e) => setRelNotes(e.target.value)}
+                placeholder="Motivo o detalle del vínculo (ej. Esperando que Redes habilite el punto en Bodega)..."
+                className="flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]"
+              />
+              <button
+                type="button"
+                disabled={!relPick}
+                onClick={handleAddRelation}
+                className="cursor-pointer rounded-full bg-slate-900 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+              >
+                Vincular
+              </button>
+            </div>
+
+            {(rels?.relations ?? []).length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                {(rels?.relations ?? []).map((r) => (
+                  <div
+                    key={r.id}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-[11px]"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${relationBadgeClass(
+                            r.relation_type
+                          )}`}
+                        >
+                          {r.display_label || r.relation_type}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onSelectTicket?.(r.ticket_id)}
+                          className="cursor-pointer font-mono font-bold text-violet-700 hover:underline"
+                        >
+                          {r.ticket_number}
+                        </button>
+                        <span className="truncate font-medium text-slate-800">{r.title}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-500">
+                        {r.support_group_name && (
+                          <span className="rounded bg-white px-1.5 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+                            Área/Cola: {r.support_group_name}
+                          </span>
+                        )}
+                        <span className="uppercase">Estado: {r.status_code}</span>
+                      </div>
+                      {r.notes && (
+                        <p className="text-[11px] italic text-slate-600">
+                          Motivo: {r.notes}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRelation(r.id)}
+                      className="shrink-0 cursor-pointer rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      title="Eliminar vínculo"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Merge Duplicate */}
           {!rels?.merged_into && (

@@ -494,13 +494,14 @@ def get_ticket_detail(
     if not can_see_internal:
         comment_stmt = comment_stmt.where(TicketComment.is_internal.is_(False))
     comment_rows = db.execute(comment_stmt.order_by(TicketComment.created_at.asc())).all()
-    attachments = list(
-        db.execute(
-            select(TicketAttachment, MediaObject)
-            .join(MediaObject, MediaObject.id == TicketAttachment.media_id)
-            .where(TicketAttachment.ticket_id == ticket.id)
-        )
+    att_stmt = (
+        select(TicketAttachment, MediaObject)
+        .join(MediaObject, MediaObject.id == TicketAttachment.media_id)
+        .where(TicketAttachment.ticket_id == ticket.id)
     )
+    if not can_see_internal:
+        att_stmt = att_stmt.where(TicketAttachment.is_internal.is_(False))
+    attachments = list(db.execute(att_stmt.order_by(TicketAttachment.created_at.asc())))
 
     data = _serialize_ticket(ticket, db=db)
     data["can_view_internal_notes"] = can_see_internal
@@ -562,6 +563,8 @@ def get_ticket_detail(
         "ticket.notify_engineer_not_resolved": "Reabierto por usuario final (no resuelto)",
         "ticket.reopened": "Ticket reabierto",
         "ticket.merged": "Ticket fusionado como duplicado",
+        "ticket.relation_added": "Vínculo entre tickets agregado",
+        "ticket.relation_removed": "Vínculo entre tickets eliminado",
     }
 
     def _describe_event(ev: LifecycleAuditEvent) -> str:
@@ -633,6 +636,15 @@ def get_ticket_detail(
             parts.append("Nota interna privada" if nxt.get("is_internal") else "Respuesta pública al solicitante")
         elif et == "ticket.attachment_added":
             parts.append(f"Archivo: {nxt.get('filename', 'adjunto')}")
+            if nxt.get("is_internal"):
+                parts.append("Adjunto en nota interna privada")
+        elif et in ("ticket.relation_added", "ticket.relation_removed"):
+            if nxt.get("relation_label") or nxt.get("relation_type"):
+                parts.append(str(nxt.get("relation_label") or nxt.get("relation_type")))
+            if nxt.get("target_ticket_number"):
+                parts.append(str(nxt["target_ticket_number"]))
+            if nxt.get("notes"):
+                parts.append(f"Motivo: {nxt['notes']}")
         elif et == "ticket.first_response_recorded":
             parts.append("Reloj de SLA de Respuesta completado")
         elif et == "ticket.escalated":
@@ -715,6 +727,23 @@ def get_ticket_detail(
         ),
     }
     data["timeline"] = enriched_timeline
+    att_by_comment: dict[str, list[dict[str, Any]]] = {}
+    serialized_attachments: list[dict[str, Any]] = []
+    for att, media in attachments:
+        item = {
+            "id": str(att.id),
+            "media_id": str(media.id),
+            "comment_id": str(att.comment_id) if att.comment_id else None,
+            "is_internal": bool(att.is_internal),
+            "filename": media.filename,
+            "mime_type": media.mime_type,
+            "size_bytes": media.size_bytes,
+            "download_url": f"/api/v1/media/{media.id}",
+        }
+        serialized_attachments.append(item)
+        if att.comment_id:
+            att_by_comment.setdefault(str(att.comment_id), []).append(item)
+
     data["comments"] = [
         {
             "id": str(c.id),
@@ -723,20 +752,11 @@ def get_ticket_detail(
             "body": c.body,
             "is_internal": c.is_internal,
             "created_at": c.created_at.isoformat(),
+            "attachments": att_by_comment.get(str(c.id), []),
         }
         for c, u in comment_rows
     ]
-    data["attachments"] = [
-        {
-            "id": str(att.id),
-            "media_id": str(media.id),
-            "filename": media.filename,
-            "mime_type": media.mime_type,
-            "size_bytes": media.size_bytes,
-            "download_url": f"/api/v1/media/{media.id}",
-        }
-        for att, media in attachments
-    ]
+    data["attachments"] = serialized_attachments
     linked_assets = list(
         db.scalars(
             select(CmdbAsset)
@@ -1352,12 +1372,32 @@ def get_operational_inbox_summary(
 def upload_ticket_attachment(
     ticket_id: uuid.UUID,
     file: UploadFile = File(...),
+    comment_id: uuid.UUID | None = Form(default=None),
+    is_internal: bool = Form(default=False),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
+
+    effective_internal = bool(is_internal)
+    if comment_id is not None:
+        cmt = db.scalar(
+            select(TicketComment).where(
+                TicketComment.id == comment_id, TicketComment.ticket_id == ticket.id
+            )
+        )
+        if cmt is None:
+            raise HTTPException(status_code=404, detail="Comentario no encontrado en este ticket")
+        effective_internal = bool(cmt.is_internal)
+
+    if effective_internal and not _user_can_view_internal_notes(db, ticket.catalog_id, current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Solo los agentes pueden adjuntar evidencia en notas internas privadas",
+        )
+
     safe_filename = file.filename or "evidencia.bin"
     safe_mime = file.content_type or "application/octet-stream"
     max_bytes = _validate_attachment_policy(db, safe_filename, safe_mime)
@@ -1373,6 +1413,8 @@ def upload_ticket_attachment(
         )
         att = TicketAttachment(
             ticket_id=ticket.id,
+            comment_id=comment_id,
+            is_internal=effective_internal,
             media_id=media.id,
             uploaded_by_id=current_user.id,
         )
@@ -1385,17 +1427,25 @@ def upload_ticket_attachment(
                 event_type="ticket.attachment_added",
                 actor_id=str(current_user.id),
                 actor_name=current_user.display_name,
-                new_state={"filename": media.filename, "mime_type": media.mime_type},
+                new_state={
+                    "filename": media.filename,
+                    "mime_type": media.mime_type,
+                    "comment_id": str(comment_id) if comment_id else None,
+                    "is_internal": effective_internal,
+                },
             )
         )
         db.commit()
     except MediaTooLargeError as exc:
         db.rollback()
         raise HTTPException(status_code=413, detail=str(exc)) from exc
-    now_utc = datetime.now(timezone.utc)
     return {
         "id": str(att.id),
         "media_id": str(media.id),
+        "comment_id": str(att.comment_id) if att.comment_id else None,
+        "is_internal": bool(att.is_internal),
         "filename": media.filename,
+        "mime_type": media.mime_type,
+        "size_bytes": media.size_bytes,
         "download_url": f"/api/v1/media/{media.id}",
     }

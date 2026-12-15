@@ -644,7 +644,7 @@ class TicketComment(Base):
 
 
 class TicketAttachment(Base):
-    """Links image/video evidence stored in PostgreSQL Large Objects to a ticket."""
+    """Links image/video evidence stored in PostgreSQL Large Objects to a ticket or comment."""
 
     __tablename__ = "ticket_attachments"
 
@@ -652,6 +652,13 @@ class TicketAttachment(Base):
     ticket_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    comment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("ticket_comments.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    is_internal: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     media_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("media_objects.id", ondelete="CASCADE"), nullable=False
     )
@@ -1566,6 +1573,7 @@ class TicketRelation(Base):
         UUID(as_uuid=True), ForeignKey("tickets.id", ondelete="CASCADE"), nullable=False, index=True
     )
     relation_type: Mapped[str] = mapped_column(String(24), nullable=False, default="related")
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

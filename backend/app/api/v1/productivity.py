@@ -17,6 +17,7 @@ from app.db.models import (
     CannedResponse,
     CsatSurveyConfig,
     LifecycleAuditEvent,
+    SupportGroup,
     Ticket,
     TicketComment,
     TicketCsatResponse,
@@ -180,6 +181,21 @@ def _serialize_relations_bundle(db: Session, ticket: Ticket) -> dict[str, Any]:
         if other_ids
         else {}
     )
+    group_ids = {t.support_group_id for t in others_map.values() if t.support_group_id}
+    groups_map = (
+        {g.id: g.name for g in db.scalars(select(SupportGroup).where(SupportGroup.id.in_(group_ids)))}
+        if group_ids
+        else {}
+    )
+
+    _REL_LABELS: dict[str, tuple[str, str]] = {
+        "depends_on": ("Depende de", "Requerido por (Bloquea a)"),
+        "blocks": ("Bloquea a", "Depende de"),
+        "caused_by": ("Causado por", "Originó a"),
+        "duplicate_of": ("Duplicado de", "Tiene duplicado"),
+        "related": ("Relacionado con", "Relacionado con"),
+    }
+
     relations_out: list[dict[str, Any]] = []
     for r in rels:
         is_src = r.source_ticket_id == ticket.id
@@ -187,15 +203,22 @@ def _serialize_relations_bundle(db: Session, ticket: Ticket) -> dict[str, Any]:
         other = others_map.get(other_id)
         if other is None:
             continue
+        out_lbl, in_lbl = _REL_LABELS.get(r.relation_type, (r.relation_type, r.relation_type))
         relations_out.append(
             {
                 "id": str(r.id),
                 "relation_type": r.relation_type,
+                "display_label": out_lbl if is_src else in_lbl,
                 "direction": "outgoing" if is_src else "incoming",
+                "notes": r.notes,
                 "ticket_id": str(other.id),
                 "ticket_number": other.ticket_number,
                 "title": other.title,
                 "status_code": other.status_code,
+                "priority_code": other.priority_code,
+                "support_group_name": (
+                    groups_map.get(other.support_group_id) if other.support_group_id else None
+                ),
             }
         )
     return {
@@ -225,7 +248,8 @@ class SetParentRequest(BaseModel):
 
 class CreateRelationRequest(BaseModel):
     target_ticket_id: uuid.UUID
-    relation_type: Literal["related", "duplicate_of", "blocks", "caused_by"] = "related"
+    relation_type: Literal["depends_on", "blocks", "caused_by", "duplicate_of", "related"] = "depends_on"
+    notes: str | None = Field(default=None, max_length=500)
 
 
 class MergeDuplicateRequest(BaseModel):
@@ -311,15 +335,43 @@ def add_ticket_relation(
             TicketRelation.relation_type == payload.relation_type,
         )
     )
+    clean_notes = payload.notes.strip() if payload.notes and payload.notes.strip() else None
+    rel_labels_map = {
+        "depends_on": "Depende de",
+        "blocks": "Bloquea a",
+        "caused_by": "Causado por",
+        "duplicate_of": "Duplicado de",
+        "related": "Relacionado con",
+    }
     if existing is None:
         db.add(
             TicketRelation(
                 source_ticket_id=ticket.id,
                 target_ticket_id=target.id,
                 relation_type=payload.relation_type,
+                notes=clean_notes,
                 created_by_id=current_user.id,
             )
         )
+        db.add(
+            LifecycleAuditEvent(
+                catalog_id=ticket.catalog_id,
+                entity_type="ticket",
+                entity_id=str(ticket.id),
+                event_type="ticket.relation_added",
+                actor_id=str(current_user.id),
+                actor_name=current_user.display_name,
+                new_state={
+                    "relation_type": payload.relation_type,
+                    "relation_label": rel_labels_map.get(payload.relation_type, payload.relation_type),
+                    "target_ticket_number": target.ticket_number,
+                    "notes": clean_notes,
+                },
+            )
+        )
+        db.commit()
+    elif clean_notes and existing.notes != clean_notes:
+        existing.notes = clean_notes
         db.commit()
     return _serialize_relations_bundle(db, ticket)
 
@@ -329,13 +381,29 @@ def delete_ticket_relation(
     ticket_id: uuid.UUID,
     relation_id: uuid.UUID,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("tickets.work")),
+    current_user: User = Depends(require_permission("tickets.work")),
 ) -> dict[str, Any]:
     ticket = db.scalar(select(Ticket).where(Ticket.id == ticket_id))
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
     rel = db.scalar(select(TicketRelation).where(TicketRelation.id == relation_id))
     if rel is not None:
+        other_id = rel.target_ticket_id if rel.source_ticket_id == ticket.id else rel.source_ticket_id
+        other = db.scalar(select(Ticket).where(Ticket.id == other_id))
+        db.add(
+            LifecycleAuditEvent(
+                catalog_id=ticket.catalog_id,
+                entity_type="ticket",
+                entity_id=str(ticket.id),
+                event_type="ticket.relation_removed",
+                actor_id=str(current_user.id),
+                actor_name=current_user.display_name,
+                new_state={
+                    "relation_type": rel.relation_type,
+                    "target_ticket_number": other.ticket_number if other else str(other_id),
+                },
+            )
+        )
         db.delete(rel)
         db.commit()
     return _serialize_relations_bundle(db, ticket)
