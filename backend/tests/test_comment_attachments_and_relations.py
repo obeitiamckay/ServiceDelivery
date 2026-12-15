@@ -2,8 +2,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app.core.security import create_access_token
+from app.db.models import User
 from app.db.session import SessionLocal
 from app.main import app
+from app.services.rbac_service import RbacService
 
 
 def _clean_db(session):
@@ -35,7 +38,7 @@ def db():
         session.close()
 
 
-def _setup_env(client: TestClient):
+def _setup_env(client: TestClient, db):
     boot = client.post(
         "/api/v1/auth/bootstrap-admin",
         json={
@@ -60,26 +63,20 @@ def _setup_env(client: TestClient):
         == 200
     )
 
-    # Create end_user account
-    r_u = client.post(
-        "/api/v1/rbac/users",
-        headers=admin_hdr,
-        json={
-            "upn": "usuario1@mayszl.com",
-            "display_name": "Usuario Final",
-            "email": "usuario1@mayszl.com",
-            "password": "UserPassword123!",
-            "role_code": "end_user",
-            "catalog_id": cat_id,
-        },
+    rbac = RbacService(db)
+    roles = {r.code: r for r in rbac.seed_system_roles()}
+    end_u = User(
+        username="usuario1",
+        upn="usuario1@mayszl.com",
+        email="usuario1@mayszl.com",
+        display_name="Usuario Final",
+        auth_source="local",
     )
-    assert r_u.status_code in (200, 201)
-    u_login = client.post(
-        "/api/v1/auth/login",
-        json={"upn": "usuario1@mayszl.com", "password": "UserPassword123!"},
-    )
-    assert u_login.status_code == 200
-    user_hdr = {"Authorization": f"Bearer {u_login.json()['access_token']}"}
+    db.add(end_u)
+    db.flush()
+    rbac.assign_user_role(user_id=end_u.id, role_id=roles["end_user"].id, catalog_id=None)
+    db.commit()
+    user_hdr = {"Authorization": f"Bearer {create_access_token(user_id=end_u.id, upn=end_u.upn)}"}
     return cat_id, admin_hdr, user_hdr
 
 
@@ -93,7 +90,7 @@ _TINY_PNG = (
 
 def test_comment_attachments_and_internal_privacy(db):
     client = TestClient(app)
-    cat_id, admin_hdr, user_hdr = _setup_env(client)
+    cat_id, admin_hdr, user_hdr = _setup_env(client, db)
 
     t1 = client.post(
         f"/api/v1/catalogs/{cat_id}/tickets",
@@ -163,7 +160,7 @@ def test_comment_attachments_and_internal_privacy(db):
 
 def test_typed_ticket_relations_with_direction_notes_and_audit(db):
     client = TestClient(app)
-    cat_id, admin_hdr, _ = _setup_env(client)
+    cat_id, admin_hdr, _ = _setup_env(client, db)
 
     t1 = client.post(
         f"/api/v1/catalogs/{cat_id}/tickets",
