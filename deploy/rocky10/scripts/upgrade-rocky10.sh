@@ -154,10 +154,21 @@ PYEOF
 
 echo "[8/8] Reiniciando servicios y verificando salud..."
 chown -R servicedelivery:servicedelivery /opt/servicedelivery /var/lib/servicedelivery /var/log/servicedelivery
+chmod 2775 /var/log/servicedelivery
+mkdir -p /var/lib/servicedelivery-sidecar
+chown -R servicedelivery-sidecar:servicedelivery-sidecar /var/lib/servicedelivery-sidecar
+chmod 750 /var/lib/servicedelivery-sidecar
 chmod 755 /opt/servicedelivery /opt/servicedelivery/frontend
 chmod -R a+rX "$APP_DIR/frontend/dist"
 systemctl enable --now servicedelivery-scheduler.timer >/dev/null 2>&1 || true
-systemctl restart servicedelivery-api.service servicedelivery-scheduler.timer servicedelivery-sidecar.service
+systemctl restart servicedelivery-api.service servicedelivery-scheduler.timer
+if [[ "${SUDO_USER:-}" == "servicedelivery-sidecar" ]]; then
+  # Evitar matar la propia petición HTTP del Sidecar: reiniciar en 3 segundos en segundo plano
+  systemd-run --on-active=3s --unit=servicedelivery-sidecar-delayed-restart /usr/bin/systemctl restart servicedelivery-sidecar.service >/dev/null 2>&1 || \
+    (nohup bash -c 'sleep 3 && systemctl restart servicedelivery-sidecar.service' >/dev/null 2>&1 &)
+else
+  systemctl restart servicedelivery-sidecar.service
+fi
 systemctl reload nginx || systemctl restart nginx
 
 for i in $(seq 1 20); do

@@ -1,10 +1,10 @@
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.api.v1.ad import router as ad_router
@@ -67,6 +67,87 @@ def health_check(db: Session = Depends(get_db)) -> dict[str, Any]:
         "version": settings.app_version,
         "database": "postgresql",
         "database_version": pg_version,
+    }
+
+
+@router.get("/health/integrations")
+def health_integrations_loopback(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Loopback-only metadata for the local Sidecar console (zero secrets exposed)."""
+    client_host = request.client.host if request.client else ""
+    if client_host not in ("127.0.0.1", "::1", "testclient") or request.headers.get("X-Forwarded-For"):
+        raise HTTPException(status_code=403, detail="Solo accesible desde localhost (Sidecar)")
+
+    from app.db.models import (
+        AdDomain,
+        CmdbAsset,
+        CmdbOracleDbConfig,
+        EmailChannel,
+        SystemSetting,
+        Ticket,
+        User,
+    )
+
+    alembic_rev = db.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar_one_or_none()
+    sys_cfg = db.scalar(select(SystemSetting).where(SystemSetting.id == 1))
+    sso_raw = dict((sys_cfg.sso_config or {}) if sys_cfg else {})
+
+    ad_domains = [
+        {
+            "domain_name": d.domain_name,
+            "ldap_url": d.ldap_url,
+            "use_ssl": bool(d.use_ssl),
+            "is_active": bool(d.is_active),
+        }
+        for d in db.scalars(select(AdDomain).order_by(AdDomain.domain_name.asc()))
+    ]
+    email_channels = [
+        {
+            "name": ch.name,
+            "smtp_host": ch.smtp_host,
+            "smtp_port": ch.smtp_port,
+            "smtp_use_tls": bool(ch.smtp_use_tls),
+            "inbound_protocol": ch.inbound_protocol,
+            "imap_host": ch.imap_host,
+            "imap_port": ch.imap_port,
+            "oauth_mailbox": ch.oauth_mailbox,
+            "is_active": bool(ch.is_active),
+        }
+        for ch in db.scalars(select(EmailChannel).order_by(EmailChannel.created_at.asc()))
+    ]
+    oracle_connectors = [
+        {
+            "name": oc.name,
+            "host": oc.host,
+            "port": oc.port,
+            "service_name": oc.service_name,
+            "sid": oc.sid,
+            "use_thick_mode": bool(oc.use_thick_mode),
+            "instant_client_dir": oc.instant_client_dir,
+            "last_sync_at": oc.last_sync_at.isoformat() if oc.last_sync_at else None,
+            "is_active": bool(oc.is_active),
+        }
+        for oc in db.scalars(select(CmdbOracleDbConfig).order_by(CmdbOracleDbConfig.created_at.asc()))
+    ]
+
+    return {
+        "alembic_version": alembic_rev,
+        "base_url": sys_cfg.base_url if sys_cfg else None,
+        "sso": {
+            "enabled": bool(sso_raw.get("enabled")),
+            "provider": sso_raw.get("provider") or "entra_id",
+            "tenant_configured": bool(sso_raw.get("tenant_id")),
+        },
+        "ad_domains": ad_domains,
+        "email_channels": email_channels,
+        "oracle_connectors": oracle_connectors,
+        "counts": {
+            "users": int(db.scalar(select(func.count(User.id))) or 0),
+            "tickets": int(db.scalar(select(func.count(Ticket.id))) or 0),
+            "cmdb_assets": int(db.scalar(select(func.count(CmdbAsset.id))) or 0),
+        },
     }
 
 

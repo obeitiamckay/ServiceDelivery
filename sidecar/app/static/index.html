@@ -3,83 +3,311 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ServiceDelivery Sidecar · Puerto 5000</title>
+  <title>ServiceDelivery Sidecar · Consola de Operaciones (:5000)</title>
   <style>
-    :root { --bg:#ffffff; --panel:#fafafc; --border:#e5e7eb; --text:#0f172a; --muted:#64748b; }
+    :root {
+      --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b;
+      --violet:#6d28d9; --ok-bg:#ecfdf5; --ok:#047857; --err-bg:#fef2f2; --err:#b91c1c;
+      --warn-bg:#fffbeb; --warn:#b45309; --info-bg:#eff6ff; --info:#1d4ed8;
+    }
     * { box-sizing: border-box; font-family: Inter, system-ui, -apple-system, sans-serif; }
-    body { margin:0; background:var(--bg); color:var(--text); }
-    .grad { background: linear-gradient(135deg, #7c3aed 0%, #f97316 100%); color:#fff; border:none; }
-    .btn { cursor:pointer; border-radius:999px; padding:10px 20px; font-weight:600; font-size:13px; }
-    .btn-outline { background:#fff; border:1px solid var(--border); color:var(--text); }
-    .card { background:#fff; border:1px solid var(--border); border-radius:18px; padding:18px; }
+    body { margin:0; background:var(--bg); color:var(--text); font-size:13px; }
+    .grad { background: linear-gradient(135deg, #6d28d9 0%, #f97316 100%); color:#fff; border:none; }
+    .btn { cursor:pointer; border-radius:999px; padding:8px 16px; font-weight:600; font-size:12px; border:1px solid transparent; transition:all .15s; display:inline-flex; align-items:center; gap:6px; }
+    .btn:disabled { opacity:.45; cursor:not-allowed; }
+    .btn-outline { background:#fff; border-color:var(--border); color:var(--text); }
+    .btn-outline:hover:not(:disabled) { background:#f1f5f9; }
+    .btn-dark { background:#0f172a; color:#fff; }
+    .btn-danger { background:#fef2f2; border-color:#fecaca; color:#b91c1c; }
+    .btn-danger:hover:not(:disabled) { background:#fee2e2; }
+    .btn-sm { padding:5px 11px; font-size:11px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; box-shadow:0 1px 2px rgba(15,23,42,.03); }
     .hidden { display:none !important; }
-    .badge { display:inline-block; padding:3px 10px; border-radius:999px; font-size:11px; font-weight:600; }
-    .ok { background:#ecfdf5; color:#047857; }
-    .err { background:#fef2f2; color:#b91c1c; }
-    .warn { background:#fffbeb; color:#b45309; }
-    pre { background:#0f172a; color:#e2e8f0; padding:14px; border-radius:14px; overflow:auto; font-size:12px; max-height:260px; }
-    input, select { border:1px solid var(--border); border-radius:12px; padding:9px 12px; font-size:13px; }
+    .badge { display:inline-flex; align-items:center; gap:4px; padding:2px 9px; border-radius:999px; font-size:11px; font-weight:600; white-space:nowrap; }
+    .ok { background:var(--ok-bg); color:var(--ok); }
+    .err { background:var(--err-bg); color:var(--err); }
+    .warn { background:var(--warn-bg); color:var(--warn); }
+    .info { background:var(--info-bg); color:var(--info); }
+    .muted-b { background:#f1f5f9; color:#475569; }
+    .grid { display:grid; gap:14px; }
+    .grid-4 { grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); }
+    .grid-2 { grid-template-columns:repeat(auto-fit,minmax(360px,1fr)); }
+    .progress { height:7px; background:#e2e8f0; border-radius:999px; overflow:hidden; margin-top:8px; }
+    .progress > div { height:100%; border-radius:999px; transition:width .3s; }
+    pre { background:#0f172a; color:#e2e8f0; padding:14px; border-radius:12px; overflow:auto; font-size:12px; max-height:300px; margin:0; white-space:pre-wrap; word-break:break-word; }
+    input, select { border:1px solid var(--border); border-radius:10px; padding:8px 11px; font-size:12px; background:#fff; color:var(--text); }
+    table { width:100%; border-collapse:collapse; font-size:12px; }
+    th { text-align:left; font-size:11px; color:var(--muted); font-weight:600; padding:8px 10px; border-bottom:1px solid var(--border); background:#f8fafc; }
+    td { padding:8px 10px; border-bottom:1px solid #f1f5f9; vertical-align:top; }
+    tr:hover td { background:#fafafa; }
+    .tab-active { background:#0f172a !important; color:#fff !important; border-color:#0f172a !important; }
+    .spinner { width:13px; height:13px; border:2px solid rgba(255,255,255,.35); border-top-color:#fff; border-radius:50%; animation:spin .7s linear infinite; display:inline-block; }
+    .spinner-dark { border-color:rgba(15,23,42,.2); border-top-color:#6d28d9; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .chip { cursor:pointer; padding:4px 11px; border-radius:999px; border:1px solid var(--border); background:#fff; font-size:11px; font-weight:600; color:#475569; }
+    .chip:hover { background:#f1f5f9; }
+    .chip.active { background:#ede9fe; border-color:#c4b5fd; color:#5b21b6; }
   </style>
 </head>
 <body>
-  <div id="login-view" style="max-width:400px;margin:90px auto;padding:24px;" class="card">
-    <h2 style="margin:0 0 6px;">Consola Sidecar · Puerto 5000</h2>
-    <p style="margin:0 0 18px;font-size:13px;color:var(--muted);">Monitoreo independiente y mantenimiento seguro</p>
-    <div id="login-err" class="hidden" style="color:#b91c1c;font-size:12px;margin-bottom:10px;"></div>
-    <input id="u" placeholder="Operador (ej. ops_admin)" style="width:100%;margin-bottom:10px;" />
-    <input id="p" type="password" placeholder="Contraseña" style="width:100%;margin-bottom:14px;" />
-    <button onclick="login()" class="btn grad" style="width:100%;">Ingresar</button>
+  <!-- LOGIN -->
+  <div id="login-view" style="max-width:410px;margin:90px auto;padding:28px;" class="card">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px;">
+      <div class="grad" style="width:36px;height:36px;border-radius:11px;display:flex;align-items:center;justify-content:center;font-weight:800;">SD</div>
+      <div>
+        <h2 style="margin:0;font-size:17px;">Consola Sidecar · Puerto 5000</h2>
+        <p style="margin:2px 0 0;font-size:12px;color:var(--muted);">Monitoreo independiente y recuperación (break-glass)</p>
+      </div>
+    </div>
+    <p style="margin:12px 0 14px;font-size:11px;color:var(--muted);background:#f8fafc;padding:9px 11px;border-radius:10px;border:1px solid var(--border);">
+      Autenticación local independiente de AD/Entra ID y PostgreSQL para operar incluso en emergencias.
+    </p>
+    <div id="login-err" class="hidden" style="background:var(--err-bg);color:var(--err);padding:8px 11px;border-radius:10px;font-size:12px;margin-bottom:10px;"></div>
+    <input id="u" placeholder="Operador (ej. ops_admin)" style="width:100%;margin-bottom:10px;" onkeydown="if(event.key==='Enter')login()" />
+    <input id="p" type="password" placeholder="Contraseña" style="width:100%;margin-bottom:14px;" onkeydown="if(event.key==='Enter')login()" />
+    <button onclick="login()" class="btn grad" style="width:100%;justify-content:center;padding:10px;">Ingresar a Consola</button>
   </div>
 
-  <div id="app-view" class="hidden" style="max-width:1180px;margin:0 auto;padding:24px;">
-    <header style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:16px;margin-bottom:20px;">
+  <!-- MAIN CONSOLE -->
+  <div id="app-view" class="hidden" style="max-width:1280px;margin:0 auto;padding:20px;">
+    <header class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:18px;">
       <div>
-        <h1 style="margin:0;font-size:20px;">ServiceDelivery Sidecar · Puerto 5000</h1>
-        <p style="margin:4px 0 0;font-size:12px;color:var(--muted);">Proceso aislado · Zero Shell Injection</p>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h1 style="margin:0;font-size:18px;">ServiceDelivery Sidecar · Puerto 5000</h1>
+          <span id="hdr-role-badge" class="badge info"></span>
+        </div>
+        <p style="margin:3px 0 0;font-size:11px;color:var(--muted);">
+          Proceso aislado · Zero Shell Injection · Zona horaria America/Panama
+        </p>
       </div>
-      <div style="display:flex;gap:8px;">
-        <button onclick="showTab('infra')" class="btn btn-outline">Infraestructura</button>
-        <button onclick="showTab('logs')" class="btn btn-outline">Análisis de Logs</button>
-        <button onclick="showTab('maint')" class="btn grad">Mantenimiento</button>
-        <button onclick="logout()" class="btn btn-outline">Salir</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <button id="nav-infra" onclick="showTab('infra')" class="btn btn-outline">Infraestructura</button>
+        <button id="nav-logs" onclick="showTab('logs')" class="btn btn-outline">Análisis de Logs</button>
+        <button id="nav-maint" onclick="showTab('maint')" class="btn btn-outline">Mantenimiento</button>
+        <button id="nav-ops" onclick="showTab('ops')" class="btn btn-outline">Operadores y Roles</button>
+        <button onclick="logout()" class="btn btn-outline" style="color:var(--muted);">Salir</button>
       </div>
     </header>
 
-    <section id="tab-infra" style="display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));"></section>
-
-    <section id="tab-logs" class="hidden">
-      <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap;">
-        <select id="log-level">
-          <option value="">Todos los niveles</option>
-          <option value="ERROR">ERROR</option>
-          <option value="CRITICAL">CRITICAL</option>
-          <option value="WARNING">WARNING</option>
-          <option value="INFO">INFO</option>
-        </select>
-        <input id="log-query" placeholder="Buscar texto o request_id..." style="flex:1;min-width:200px;" />
-        <button onclick="loadLogs()" class="btn grad">Analizar Logs</button>
+    <!-- TAB 1: INFRASTRUCTURE -->
+    <section id="tab-infra" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 16px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span id="infra-live-dot" class="badge ok">● En vivo</span>
+          <span style="font-size:12px;color:var(--muted);">Última lectura: <strong id="infra-ts" style="color:var(--text);">—</strong></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label style="font-size:11px;color:var(--muted);">Auto-actualizar:</label>
+          <select id="infra-interval" onchange="setInfraRefresh()" style="padding:5px 9px;font-size:11px;">
+            <option value="10000" selected>Cada 10 seg</option>
+            <option value="30000">Cada 30 seg</option>
+            <option value="60000">Cada 60 seg</option>
+            <option value="0">Pausado</option>
+          </select>
+          <button onclick="loadInfra()" class="btn btn-outline btn-sm">Actualizar ahora</button>
+        </div>
       </div>
-      <div id="log-insights" style="margin-bottom:14px;display:grid;gap:10px;"></div>
-      <div id="log-entries" class="card" style="max-height:420px;overflow:auto;font-size:12px;"></div>
+
+      <div id="infra-metrics" class="grid grid-4"></div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:10px;">Servicios del Servidor (Systemd &amp; SSL)</div>
+          <div id="infra-services"></div>
+        </div>
+        <div class="card">
+          <div style="font-weight:700;margin-bottom:10px;">Conectividad Externa en Vivo (Internet, AD, Correo, Oracle)</div>
+          <div id="infra-integrations"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div style="font-weight:700;">Componentes, Versiones y Librerías Instaladas</div>
+          <div id="infra-counts" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+        </div>
+        <div id="infra-components"></div>
+      </div>
     </section>
 
-    <section id="tab-maint" class="hidden">
-      <div id="maint-buttons" style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px;"></div>
-      <div class="card" style="margin-bottom:16px;">
-        <p style="margin:0 0 8px;font-weight:600;font-size:13px;">Salida en Tiempo Real (stdout / stderr)</p>
-        <pre id="maint-output">Selecciona una acción de mantenimiento...</pre>
+    <!-- TAB 2: LOG ANALYZER -->
+    <section id="tab-logs" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card" style="padding:14px 16px;">
+        <div style="font-weight:700;margin-bottom:4px;">¿Qué puedes revisar aquí?</div>
+        <p style="margin:0;font-size:12px;color:var(--muted);">
+          Esta pantalla analiza automáticamente los últimos eventos de la <strong>API Principal</strong>, el <strong>Worker de Correo/SLA/CMDB</strong> y los <strong>Respaldos</strong>.
+          Si existe algún fallo (Oracle, Active Directory, M365/SMTP o PostgreSQL), aparecerá arriba en <strong>Diagnóstico Automático</strong> con la causa y los pasos recomendados.
+        </p>
       </div>
+
+      <div id="log-summary" class="grid grid-4"></div>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select id="log-source" onchange="loadLogs()">
+            <option value="all">Fuente: Todos los logs</option>
+            <option value="api">API Principal (:8000)</option>
+            <option value="worker">Worker (Correo / SLA / CMDB)</option>
+            <option value="backup">Respaldos BD</option>
+            <option value="sidecar">Sidecar (:5000)</option>
+          </select>
+          <select id="log-level" onchange="loadLogs()">
+            <option value="">Todos los niveles</option>
+            <option value="ERRORS_AND_WARNINGS">Solo Errores y Alertas</option>
+            <option value="CRITICAL">CRITICAL</option>
+            <option value="ERROR">ERROR</option>
+            <option value="WARNING">WARNING</option>
+            <option value="INFO">INFO</option>
+          </select>
+          <input id="log-query" placeholder="Buscar texto, error ORA-, usuario o request_id..." style="flex:1;min-width:220px;" onkeydown="if(event.key==='Enter')loadLogs()" />
+          <button onclick="loadLogs()" class="btn grad">Analizar Logs</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <span style="font-size:11px;color:var(--muted);">Filtros rápidos:</span>
+          <button class="chip" onclick="quickLogFilter('ERRORS_AND_WARNINGS','')">Solo Errores / Alertas</button>
+          <button class="chip" onclick="quickLogFilter('','m365')">Correo / M365</button>
+          <button class="chip" onclick="quickLogFilter('','smtp')">SMTP Relay</button>
+          <button class="chip" onclick="quickLogFilter('','ldap')">AD / LDAP</button>
+          <button class="chip" onclick="quickLogFilter('','oracle')">Oracle CMDB</button>
+          <button class="chip" onclick="quickLogFilter('','sso')">Entra ID SSO</button>
+          <button class="chip" onclick="quickLogFilter('','')">Limpiar</button>
+        </div>
+      </div>
+
+      <div id="log-insights" style="display:grid;gap:10px;"></div>
+
+      <div class="card" style="padding:0;overflow:hidden;">
+        <div style="padding:10px 14px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;background:#f8fafc;">
+          <strong style="font-size:12px;">Eventos recientes</strong>
+          <span id="log-count-label" style="font-size:11px;color:var(--muted);"></span>
+        </div>
+        <div style="max-height:460px;overflow:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:155px;">Fecha / Hora (Panamá)</th>
+                <th style="width:90px;">Nivel</th>
+                <th style="width:150px;">Servicio / Archivo</th>
+                <th>Mensaje y Detalle</th>
+              </tr>
+            </thead>
+            <tbody id="log-entries"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: MAINTENANCE & AUDIT -->
+    <section id="tab-maint" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
       <div class="card">
-        <p style="margin:0 0 8px;font-weight:600;font-size:13px;">Bitácora de Auditoría</p>
-        <div id="maint-audit" style="font-size:12px;"></div>
+        <div style="font-weight:700;margin-bottom:4px;">Acciones de Mantenimiento Permitidas (Allowlist Segura)</div>
+        <p style="margin:0 0 12px;font-size:12px;color:var(--muted);">
+          Cada acción se ejecuta en el servidor con privilegios mínimos, reporta su estado real (En ejecución → Completado/Error) y queda registrada en la Bitácora de Auditoría.
+        </p>
+        <div id="maint-buttons" class="grid grid-4" style="gap:10px;"></div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <div style="font-weight:700;">Estado y Salida de Ejecución</div>
+          <div id="maint-status-banner">
+            <span class="badge muted-b">En espera · Selecciona una acción</span>
+          </div>
+        </div>
+        <pre id="maint-output">Selecciona una acción de mantenimiento arriba para ver su ejecución y resultado real...</pre>
+      </div>
+
+      <div class="card" style="padding:0;overflow:hidden;">
+        <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;background:#f8fafc;">
+          <div>
+            <strong style="font-size:13px;">Bitácora de Auditoría del Sidecar</strong>
+            <span style="margin-left:8px;font-size:11px;color:var(--muted);">Registra quién ejecutó qué acción, cuándo, duración y salida completa</span>
+          </div>
+          <button onclick="loadMaint()" class="btn btn-outline btn-sm">Refrescar bitácora</button>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:160px;">Fecha / Hora</th>
+                <th style="width:130px;">Operador</th>
+                <th>Acción Ejecutada</th>
+                <th style="width:110px;">Resultado</th>
+                <th style="width:90px;">Duración</th>
+                <th style="width:100px;">Detalle</th>
+              </tr>
+            </thead>
+            <tbody id="maint-audit"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: OPERATORS & ROLES (ADMIN ONLY) -->
+    <section id="tab-ops" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card">
+        <div style="font-weight:700;margin-bottom:4px;">Gestión de Operadores y Roles del Sidecar (:5000)</div>
+        <p style="margin:0 0 14px;font-size:12px;color:var(--muted);">
+          Estos usuarios son exclusivos de la consola Sidecar (almacenados localmente con hash <code>bcrypt</code>, independientes de PostgreSQL y AD).
+          Para usuarios y roles del ITSM (<code>https://service.mayszl.com</code>), usa <strong>Administración → Grupos y Agentes</strong> y tus grupos de seguridad de Active Directory.
+        </p>
+
+        <div id="ops-msg" class="hidden" style="padding:8px 12px;border-radius:10px;font-size:12px;margin-bottom:12px;"></div>
+
+        <div style="display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));align-items:end;background:#f8fafc;padding:12px;border-radius:12px;border:1px solid var(--border);margin-bottom:14px;">
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">Usuario *</label>
+            <input id="op-user" placeholder="ej. jgarcia_ops" style="width:100%;" />
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">Nombre completo *</label>
+            <input id="op-name" placeholder="ej. Juan García" style="width:100%;" />
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">Contraseña (mín. 8) *</label>
+            <input id="op-pass" type="password" placeholder="••••••••" style="width:100%;" />
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--muted);display:block;margin-bottom:4px;">Rol de acceso</label>
+            <select id="op-role" style="width:100%;">
+              <option value="lectura">Lectura (Infra + Logs)</option>
+              <option value="operador">Operador (Infra + Logs + Reinicios/Backups)</option>
+              <option value="admin">Admin (Acceso Total + Usuarios)</option>
+            </select>
+          </div>
+          <button onclick="createOperator()" class="btn grad" style="justify-content:center;">Crear Operador</button>
+        </div>
+
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Usuario</th>
+                <th>Nombre</th>
+                <th>Rol</th>
+                <th>Estado</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="ops-list"></tbody>
+          </table>
+        </div>
       </div>
     </section>
   </div>
 
 <script>
 let TOKEN = sessionStorage.getItem("sidecar_token") || "";
+let ROLE = sessionStorage.getItem("sidecar_role") || "admin";
+let OPERATOR = sessionStorage.getItem("sidecar_operator") || "";
+let INFRA_TIMER = null;
+let AUDIT_CACHE = [];
+let MAINT_BUSY = false;
+
 const EP = {
   git_status: "/api/maintenance/git-status",
+  disk_backups: "/api/maintenance/disk-backups",
+  ssl_status: "/api/maintenance/ssl-status",
   backup_db: "/api/maintenance/backup-db",
   upgrade_app: "/api/maintenance/upgrade-app",
   restart_api: "/api/maintenance/restart-api",
@@ -89,92 +317,445 @@ const EP = {
 
 function hdr() { return { "Authorization": "Bearer " + TOKEN, "Content-Type": "application/json" }; }
 
+function esc(s) {
+  return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+}
+
+function fmtDate(iso) {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return iso;
+  return d.toLocaleString("es-PA", { timeZone: "America/Panama", year:"numeric", month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", second:"2-digit" });
+}
+
+function fmtUptime(sec) {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return `${d}d ${h}h ${m}m`;
+}
+
+function statusBadge(st, label) {
+  const t = label || st;
+  if (st === "healthy" || st === "active" || st === "ok") return `<span class="badge ok">● ${esc(t)}</span>`;
+  if (st === "warning" || st === "degraded") return `<span class="badge warn">▲ ${esc(t)}</span>`;
+  if (st === "not_configured") return `<span class="badge muted-b">○ No configurado</span>`;
+  return `<span class="badge err">✕ ${esc(t)}</span>`;
+}
+
 async function login() {
+  const errEl = document.getElementById("login-err");
+  errEl.classList.add("hidden");
   const r = await fetch("/api/auth/login", {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value })
   });
   if (!r.ok) {
-    const e = document.getElementById("login-err");
-    e.textContent = "Credenciales inválidas"; e.classList.remove("hidden"); return;
+    errEl.textContent = "Usuario o contraseña incorrectos.";
+    errEl.classList.remove("hidden");
+    return;
   }
   const d = await r.json();
   TOKEN = d.access_token;
+  ROLE = d.role || "admin";
+  OPERATOR = d.operator || "";
   sessionStorage.setItem("sidecar_token", TOKEN);
+  sessionStorage.setItem("sidecar_role", ROLE);
+  sessionStorage.setItem("sidecar_operator", OPERATOR);
   initApp();
 }
 
-function logout() { sessionStorage.removeItem("sidecar_token"); TOKEN = ""; location.reload(); }
+function logout() {
+  if (INFRA_TIMER) clearInterval(INFRA_TIMER);
+  sessionStorage.removeItem("sidecar_token");
+  sessionStorage.removeItem("sidecar_role");
+  sessionStorage.removeItem("sidecar_operator");
+  TOKEN = "";
+  location.reload();
+}
 
 function showTab(t) {
-  ["infra","logs","maint"].forEach(x => document.getElementById("tab-"+x).classList.toggle("hidden", x !== t));
-  if (t === "infra") loadInfra();
+  ["infra","logs","maint","ops"].forEach(x => {
+    document.getElementById("tab-"+x).classList.toggle("hidden", x !== t);
+    const nav = document.getElementById("nav-"+x);
+    if (nav) nav.classList.toggle("tab-active", x === t);
+  });
+  if (INFRA_TIMER) { clearInterval(INFRA_TIMER); INFRA_TIMER = null; }
+  if (t === "infra") { loadInfra(); setInfraRefresh(); }
   if (t === "logs") loadLogs();
   if (t === "maint") loadMaint();
+  if (t === "ops") loadOperators();
+}
+
+function setInfraRefresh() {
+  if (INFRA_TIMER) { clearInterval(INFRA_TIMER); INFRA_TIMER = null; }
+  const ms = Number(document.getElementById("infra-interval").value || 0);
+  const dot = document.getElementById("infra-live-dot");
+  if (ms > 0) {
+    dot.className = "badge ok";
+    dot.textContent = `● En vivo (${ms/1000}s)`;
+    INFRA_TIMER = setInterval(() => {
+      if (!document.getElementById("tab-infra").classList.contains("hidden")) loadInfra();
+    }, ms);
+  } else {
+    dot.className = "badge muted-b";
+    dot.textContent = "⏸ Pausado";
+  }
 }
 
 async function loadInfra() {
   const r = await fetch("/api/infra/snapshot", { headers: hdr() });
   if (r.status === 401) return logout();
   const d = await r.json();
+  document.getElementById("infra-ts").textContent = fmtDate(d.checked_at);
+
   const m = d.metrics, s = d.services;
-  document.getElementById("tab-infra").innerHTML = `
-    <div class="card"><div style="font-size:12px;color:var(--muted)">CPU (${m.cpu_cores} cores)</div><div style="font-size:26px;font-weight:700">${m.cpu_percent}%</div><div style="font-size:11px;color:var(--muted)">Load: ${m.load_average["1m"]} / ${m.load_average["5m"]} / ${m.load_average["15m"]}</div></div>
-    <div class="card"><div style="font-size:12px;color:var(--muted)">Memoria RAM</div><div style="font-size:26px;font-weight:700">${m.memory.percent}%</div><div style="font-size:11px;color:var(--muted)">${m.memory.used_mb} / ${m.memory.total_mb} MB</div></div>
-    <div class="card"><div style="font-size:12px;color:var(--muted)">Disco (/)</div><div style="font-size:26px;font-weight:700">${m.disk_root.percent}%</div><div style="font-size:11px;color:var(--muted)">${m.disk_root.used_gb} / ${m.disk_root.total_gb} GB</div></div>
-    <div class="card"><div style="font-size:12px;color:var(--muted)">Salud de Servicios</div>
-      <div style="margin-top:8px;font-size:12px;">App Principal (:8000): <span class="badge ${s.main_app.status==='healthy'?'ok':'err'}">${s.main_app.status}</span></div>
-      <div style="margin-top:6px;font-size:12px;">PostgreSQL 17 (:5432): <span class="badge ${s.postgresql.status==='healthy'?'ok':'err'}">${s.postgresql.status}</span></div>
+  const barColor = p => p >= 85 ? "#dc2626" : p >= 70 ? "#d97706" : "#6d28d9";
+  document.getElementById("infra-metrics").innerHTML = `
+    <div class="card">
+      <div style="font-size:11px;color:var(--muted);font-weight:600;">CPU (${m.cpu_cores} núcleos)</div>
+      <div style="font-size:26px;font-weight:800;margin-top:4px;">${m.cpu_percent}%</div>
+      <div class="progress"><div style="width:${Math.min(100,m.cpu_percent)}%;background:${barColor(m.cpu_percent)};"></div></div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px;">Load avg: ${m.load_average["1m"]} / ${m.load_average["5m"]} / ${m.load_average["15m"]}</div>
+    </div>
+    <div class="card">
+      <div style="font-size:11px;color:var(--muted);font-weight:600;">Memoria RAM</div>
+      <div style="font-size:26px;font-weight:800;margin-top:4px;">${m.memory.percent}%</div>
+      <div class="progress"><div style="width:${Math.min(100,m.memory.percent)}%;background:${barColor(m.memory.percent)};"></div></div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px;">${m.memory.used_mb} / ${m.memory.total_mb} MB</div>
+    </div>
+    <div class="card">
+      <div style="font-size:11px;color:var(--muted);font-weight:600;">Disco Raíz (/)</div>
+      <div style="font-size:26px;font-weight:800;margin-top:4px;">${m.disk_root.percent}%</div>
+      <div class="progress"><div style="width:${Math.min(100,m.disk_root.percent)}%;background:${barColor(m.disk_root.percent)};"></div></div>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px;">${m.disk_root.used_gb} / ${m.disk_root.total_gb} GB</div>
+    </div>
+    <div class="card">
+      <div style="font-size:11px;color:var(--muted);font-weight:600;">Tiempo Encendido (Uptime)</div>
+      <div style="font-size:24px;font-weight:800;margin-top:4px;">${fmtUptime(m.uptime_seconds)}</div>
+      <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
+        ${statusBadge(s.main_app.status, `API :8000 (${s.main_app.latency_ms ?? '—'}ms)`)}
+        ${statusBadge(s.postgresql.status, `PG :5432 (${s.postgresql.latency_ms ?? '—'}ms)`)}
+      </div>
     </div>`;
+
+  const systemdRows = Object.entries(s.systemd || {}).map(([unit, st]) => `
+    <tr>
+      <td><code>${esc(unit)}</code></td>
+      <td style="text-align:right;">${statusBadge(st, st)}</td>
+    </tr>`).join("");
+
+  const ssl = s.ssl_certificate || {};
+  const sslDetail = ssl.days_remaining !== undefined && ssl.days_remaining !== null
+    ? `${ssl.days_remaining} días restantes (expira ${fmtDate(ssl.expires_at)})`
+    : (ssl.error || ssl.status || "No disponible");
+
+  document.getElementById("infra-services").innerHTML = `
+    <table>
+      <tbody>
+        ${systemdRows}
+        <tr>
+          <td><strong>Certificado SSL/TLS</strong><div style="font-size:11px;color:var(--muted);">${esc(ssl.subject || ssl.path || "")}</div></td>
+          <td style="text-align:right;">${statusBadge(ssl.status || "error", sslDetail)}</td>
+        </tr>
+      </tbody>
+    </table>`;
+
+  const intRows = (d.integrations || []).map(it => `
+    <tr>
+      <td><span class="badge muted-b">${esc(it.category)}</span></td>
+      <td><strong>${esc(it.name)}</strong><div style="font-size:11px;color:var(--muted);">${esc(it.detail || "")}</div></td>
+      <td style="text-align:right;">
+        ${statusBadge(it.status, it.status === "healthy" ? `OK${it.latency_ms ? ' · '+it.latency_ms+'ms' : ''}` : it.status)}
+      </td>
+    </tr>`).join("");
+  document.getElementById("infra-integrations").innerHTML = `<table><tbody>${intRows}</tbody></table>`;
+
+  const comp = d.components || {};
+  const cnts = comp.counts || {};
+  document.getElementById("infra-counts").innerHTML = `
+    ${comp.git_commit ? `<span class="badge info">Git: ${esc(comp.git_branch || "main")} @ ${esc(comp.git_commit)}</span>` : ""}
+    ${comp.alembic_version ? `<span class="badge muted-b">Alembic: ${esc(comp.alembic_version)}</span>` : ""}
+    ${cnts.tickets !== undefined ? `<span class="badge muted-b">Tickets: ${cnts.tickets}</span>` : ""}
+    ${cnts.cmdb_assets !== undefined ? `<span class="badge muted-b">Activos CMDB: ${cnts.cmdb_assets}</span>` : ""}
+    ${cnts.users !== undefined ? `<span class="badge muted-b">Usuarios: ${cnts.users}</span>` : ""}`;
+
+  const libBadges = Object.entries(comp.libraries || {}).map(([k, v]) => `
+    <div style="border:1px solid var(--border);border-radius:10px;padding:7px 10px;background:#f8fafc;">
+      <div style="font-size:10px;color:var(--muted);text-transform:uppercase;font-weight:600;">${esc(k)}</div>
+      <div style="font-size:12px;font-weight:700;color:${v==='MISSING' || v==='No instalado' ? 'var(--err)' : 'var(--text)'};">${esc(v)}</div>
+    </div>`).join("");
+  document.getElementById("infra-components").innerHTML = `<div style="display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));">${libBadges || '<span style="color:var(--muted);">Sin datos de librerías</span>'}</div>`;
+}
+
+function quickLogFilter(lvl, q) {
+  document.getElementById("log-level").value = lvl;
+  document.getElementById("log-query").value = q;
+  loadLogs();
 }
 
 async function loadLogs() {
+  const src = document.getElementById("log-source").value;
   const lvl = document.getElementById("log-level").value;
   const q = document.getElementById("log-query").value;
   const p = new URLSearchParams();
+  if (src) p.set("source", src);
   if (lvl) p.set("level", lvl);
   if (q) p.set("query", q);
   const r = await fetch("/api/logs?" + p.toString(), { headers: hdr() });
   if (r.status === 401) return logout();
   const d = await r.json();
-  document.getElementById("log-insights").innerHTML = d.insights.map(i => `
-    <div class="card" style="border-color:#fed7aa;background:#fff7ed;">
-      <strong>${i.title} (${i.count}x)</strong>
-      <p style="margin:6px 0 0;font-size:12px;">Remediación: ${i.remediation}</p>
-    </div>`).join("");
+
+  const sm = d.summary || {};
+  document.getElementById("log-summary").innerHTML = `
+    <div class="card" style="cursor:pointer;" onclick="quickLogFilter('CRITICAL','')">
+      <div style="font-size:11px;color:var(--err);font-weight:600;">CRITICAL</div>
+      <div style="font-size:24px;font-weight:800;color:var(--err);">${sm.critical || 0}</div>
+    </div>
+    <div class="card" style="cursor:pointer;" onclick="quickLogFilter('ERROR','')">
+      <div style="font-size:11px;color:var(--err);font-weight:600;">ERRORES</div>
+      <div style="font-size:24px;font-weight:800;color:var(--err);">${sm.error || 0}</div>
+    </div>
+    <div class="card" style="cursor:pointer;" onclick="quickLogFilter('WARNING','')">
+      <div style="font-size:11px;color:var(--warn);font-weight:600;">ADVERTENCIAS</div>
+      <div style="font-size:24px;font-weight:800;color:var(--warn);">${sm.warning || 0}</div>
+    </div>
+    <div class="card" style="cursor:pointer;" onclick="quickLogFilter('','')">
+      <div style="font-size:11px;color:var(--muted);font-weight:600;">EVENTOS ANALIZADOS</div>
+      <div style="font-size:24px;font-weight:800;">${sm.total_scanned || 0}</div>
+    </div>`;
+
+  document.getElementById("log-insights").innerHTML = d.insights.length === 0
+    ? `<div class="card" style="border-color:#a7f3d0;background:#ecfdf5;color:#065f46;font-size:12px;">
+         <strong>✓ Sin patrones de falla detectados</strong> en los eventos mostrados.
+       </div>`
+    : d.insights.map(i => `
+        <div class="card" style="border-color:#fed7aa;background:#fff7ed;">
+          <div style="font-weight:700;color:#9a3412;">▲ Diagnóstico Automático: ${esc(i.title)} (${i.count} ocurrencia/s)</div>
+          <p style="margin:6px 0 0;font-size:12px;color:#7c2d12;"><strong>Qué revisar:</strong> ${esc(i.remediation)}</p>
+        </div>`).join("");
+
+  document.getElementById("log-count-label").textContent = `${d.total_returned} evento(s) mostrados · Archivos: ${(d.files_found||[]).join(", ")}`;
+
   document.getElementById("log-entries").innerHTML = d.entries.length === 0
-    ? "<p>Sin registros para este filtro.</p>"
-    : d.entries.map(e => `<div style="border-bottom:1px solid #f1f5f9;padding:6px 0;">
-        <span class="badge ${e.level==='ERROR'||e.level==='CRITICAL'?'err':e.level==='WARNING'?'warn':'ok'}">${e.level}</span>
-        <strong>${e.timestamp||''}</strong> [${e.service||''}] ${e.message||''}
-        ${e.traceback ? `<pre>${e.traceback}</pre>` : ""}
-      </div>`).join("");
+    ? `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:24px;">Sin registros para este filtro.</td></tr>`
+    : d.entries.map((e, idx) => {
+        const cls = e.level === "ERROR" || e.level === "CRITICAL" ? "err" : e.level === "WARNING" ? "warn" : "ok";
+        return `
+          <tr>
+            <td style="white-space:nowrap;font-family:monospace;font-size:11px;">${esc(fmtDate(e.timestamp))}</td>
+            <td><span class="badge ${cls}">${esc(e.level || "INFO")}</span></td>
+            <td><div style="font-weight:600;">${esc(e.service || "")}</div><div style="font-size:10px;color:var(--muted);">${esc(e._file || "")}</div></td>
+            <td>
+              <div style="word-break:break-word;">${esc(e.message || "")}</div>
+              ${e.request_id ? `<div style="font-size:10px;color:var(--muted);margin-top:2px;">request_id: <code>${esc(e.request_id)}</code></div>` : ""}
+              ${e.traceback ? `<details style="margin-top:6px;"><summary style="cursor:pointer;color:var(--violet);font-weight:600;font-size:11px;">Ver traceback completo</summary><pre style="margin-top:6px;max-height:200px;">${esc(e.traceback)}</pre></details>` : ""}
+            </td>
+          </tr>`;
+      }).join("");
 }
 
 async function loadMaint() {
   const r = await fetch("/api/maintenance/actions", { headers: hdr() });
   if (r.status === 401) return logout();
+  if (r.status === 403) {
+    document.getElementById("maint-buttons").innerHTML = `<div class="badge warn">Tu rol (${esc(ROLE)}) es de solo lectura y no puede ejecutar mantenimiento.</div>`;
+    return;
+  }
   const d = await r.json();
-  document.getElementById("maint-buttons").innerHTML = d.actions.map(a =>
-    `<button onclick="execAction('${a.action_id}')" class="btn btn-outline">${a.label}</button>`).join("");
-  document.getElementById("maint-audit").innerHTML = d.audit.map(x =>
-    `<div>${x.timestamp} · <strong>${x.operator}</strong> → ${x.action_id} (rc=${x.returncode})</div>`).join("");
+  AUDIT_CACHE = d.audit || [];
+  document.getElementById("maint-buttons").innerHTML = d.actions.map(a => {
+    const disabledByRole = a.action_id === "upgrade_app" && ROLE !== "admin";
+    return `
+      <div style="border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;background:#fafafc;">
+        <div>
+          <div style="font-weight:700;font-size:12px;">${esc(a.label)}</div>
+          <div style="font-size:11px;color:var(--muted);margin-top:3px;">${esc(a.description || "")}</div>
+        </div>
+        <button
+          onclick="execAction('${a.action_id}', '${esc(a.label)}', ${a.dangerous ? 'true' : 'false'})"
+          class="btn ${a.dangerous ? 'btn-danger' : 'btn-outline'} btn-sm maint-act-btn"
+          ${disabledByRole || MAINT_BUSY ? 'disabled' : ''}
+          style="justify-content:center;"
+        >${disabledByRole ? 'Solo Admin' : 'Ejecutar'}</button>
+      </div>`;
+  }).join("");
+
+  document.getElementById("maint-audit").innerHTML = AUDIT_CACHE.length === 0
+    ? `<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:20px;">Aún no se han ejecutado acciones desde el Sidecar.</td></tr>`
+    : AUDIT_CACHE.map((x, idx) => `
+        <tr>
+          <td style="white-space:nowrap;font-family:monospace;font-size:11px;">${esc(fmtDate(x.timestamp))}</td>
+          <td><strong>${esc(x.operator)}</strong>${x.role ? ` <span class="badge muted-b">${esc(x.role)}</span>` : ""}</td>
+          <td><strong>${esc(x.label || x.action_id)}</strong><div style="font-size:10px;color:var(--muted);">${esc(x.action_id)}</div></td>
+          <td>${x.returncode === 0 ? '<span class="badge ok">✓ Éxito (0)</span>' : `<span class="badge err">✕ Error (${esc(x.returncode)})</span>`}</td>
+          <td style="font-family:monospace;font-size:11px;">${x.duration_ms ? (x.duration_ms/1000).toFixed(2)+'s' : '—'}</td>
+          <td><button onclick="viewAuditOutput(${idx})" class="btn btn-outline btn-sm">Ver salida</button></td>
+        </tr>`).join("");
 }
 
-async function execAction(id) {
-  document.getElementById("maint-output").textContent = "Ejecutando " + id + "...";
-  const r = await fetch(EP[id], { method:"POST", headers: hdr() });
-  const d = await r.json();
+function viewAuditOutput(idx) {
+  const x = AUDIT_CACHE[idx];
+  if (!x) return;
+  document.getElementById("maint-status-banner").innerHTML =
+    x.returncode === 0
+      ? `<span class="badge ok">✓ Registro histórico: ${esc(x.label || x.action_id)} (${fmtDate(x.timestamp)})</span>`
+      : `<span class="badge err">✕ Registro histórico con error (código ${esc(x.returncode)})</span>`;
   document.getElementById("maint-output").textContent =
-    `Código de retorno: ${d.returncode}\n--- STDOUT ---\n${d.stdout || '(vacío)'}\n--- STDERR ---\n${d.stderr || '(vacío)'}`;
-  loadMaint();
+    `Acción: ${x.label || x.action_id}\nOperador: ${x.operator}\nFecha: ${fmtDate(x.timestamp)}\nCódigo de retorno: ${x.returncode}\nDuración: ${x.duration_ms ? (x.duration_ms/1000).toFixed(2)+'s' : '—'}\n\n--- STDOUT ---\n${x.stdout || '(sin salida estándar)'}\n\n--- STDERR ---\n${x.stderr || '(sin errores)'}`;
 }
 
-function initApp() {
+async function execAction(id, label, isDangerous) {
+  if (MAINT_BUSY) return;
+  if (isDangerous && !confirm(`¿Confirmas ejecutar "${label}" ahora en el servidor de producción?`)) {
+    return;
+  }
+  MAINT_BUSY = true;
+  document.querySelectorAll(".maint-act-btn").forEach(b => b.disabled = true);
+  let elapsed = 0;
+  const banner = document.getElementById("maint-status-banner");
+  const out = document.getElementById("maint-output");
+  banner.innerHTML = `<span class="badge info"><span class="spinner spinner-dark"></span> Ejecutando "${esc(label)}"... (0s)</span>`;
+  out.textContent = `Ejecutando "${label}" en el servidor Rocky Linux 10...\nPor favor espera sin cerrar esta pestaña.`;
+  const timer = setInterval(() => {
+    elapsed++;
+    banner.innerHTML = `<span class="badge info"><span class="spinner spinner-dark"></span> Ejecutando "${esc(label)}"... (${elapsed}s)</span>`;
+  }, 1000);
+
+  try {
+    const r = await fetch(EP[id], { method:"POST", headers: hdr() });
+    if (r.status === 401) { clearInterval(timer); return logout(); }
+    const d = await r.json().catch(() => ({}));
+    clearInterval(timer);
+    if (!r.ok) {
+      banner.innerHTML = `<span class="badge err">✕ Error HTTP ${r.status}</span>`;
+      out.textContent = d.detail || "No se pudo completar la acción.";
+    } else {
+      const secs = d.duration_ms ? (d.duration_ms / 1000).toFixed(2) + "s" : elapsed + "s";
+      banner.innerHTML = d.returncode === 0
+        ? `<span class="badge ok">✓ Completado correctamente · código 0 · ${secs}</span>`
+        : `<span class="badge err">✕ Finalizó con error · código ${esc(d.returncode)} · ${secs}</span>`;
+      out.textContent =
+        `Acción: ${d.label || id}\nEstado: ${d.returncode === 0 ? 'ÉXITO' : 'ERROR'} (código ${d.returncode})\nDuración: ${secs}\n\n--- STDOUT ---\n${d.stdout || '(sin salida estándar)'}\n\n--- STDERR ---\n${d.stderr || '(sin errores)'}`;
+    }
+  } catch (e) {
+    clearInterval(timer);
+    banner.innerHTML = `<span class="badge warn">▲ Conexión interrumpida (si ejecutaste upgrade, el Sidecar se reinicia en 3s)</span>`;
+    out.textContent = "Error de red / reinicio de servicio: " + (e.message || e);
+  } finally {
+    MAINT_BUSY = false;
+    loadMaint();
+  }
+}
+
+async function loadOperators() {
+  const r = await fetch("/api/operators", { headers: hdr() });
+  if (r.status === 401) return logout();
+  if (r.status === 403) return;
+  const rows = await r.json();
+  document.getElementById("ops-list").innerHTML = rows.map(op => `
+    <tr>
+      <td><strong>${esc(op.username)}</strong>${op.is_env_admin ? ' <span class="badge info">Principal</span>' : ''}</td>
+      <td>${esc(op.display_name)}</td>
+      <td>
+        ${op.is_env_admin
+          ? '<span class="badge ok">admin</span>'
+          : `<select onchange="changeOpRole('${esc(op.username)}', this.value)" style="padding:4px 8px;font-size:11px;">
+               <option value="lectura" ${op.role==='lectura'?'selected':''}>lectura</option>
+               <option value="operador" ${op.role==='operador'?'selected':''}>operador</option>
+               <option value="admin" ${op.role==='admin'?'selected':''}>admin</option>
+             </select>`}
+      </td>
+      <td>${op.is_active ? '<span class="badge ok">Activo</span>' : '<span class="badge err">Inactivo</span>'}</td>
+      <td>
+        ${op.is_env_admin
+          ? '<span style="font-size:11px;color:var(--muted);">Gestionado en /etc/servicedelivery/sidecar.env</span>'
+          : `<div style="display:flex;gap:6px;">
+               <button onclick="resetOpPass('${esc(op.username)}')" class="btn btn-outline btn-sm">Cambiar clave</button>
+               <button onclick="toggleOpActive('${esc(op.username)}', ${!op.is_active})" class="btn btn-outline btn-sm">${op.is_active ? 'Desactivar' : 'Activar'}</button>
+               <button onclick="deleteOp('${esc(op.username)}')" class="btn btn-danger btn-sm">Eliminar</button>
+             </div>`}
+      </td>
+    </tr>`).join("");
+}
+
+function showOpsMsg(txt, ok) {
+  const el = document.getElementById("ops-msg");
+  el.textContent = txt;
+  el.style.background = ok ? "var(--ok-bg)" : "var(--err-bg)";
+  el.style.color = ok ? "var(--ok)" : "var(--err)";
+  el.classList.remove("hidden");
+}
+
+async function createOperator() {
+  const username = document.getElementById("op-user").value.trim();
+  const display_name = document.getElementById("op-name").value.trim();
+  const password = document.getElementById("op-pass").value;
+  const role = document.getElementById("op-role").value;
+  if (!username || !display_name || password.length < 8) {
+    return showOpsMsg("Completa usuario, nombre y una contraseña de al menos 8 caracteres.", false);
+  }
+  const r = await fetch("/api/operators", {
+    method:"POST", headers: hdr(),
+    body: JSON.stringify({ username, display_name, password, role })
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) return showOpsMsg(d.detail || "Error creando operador", false);
+  document.getElementById("op-user").value = "";
+  document.getElementById("op-name").value = "";
+  document.getElementById("op-pass").value = "";
+  showOpsMsg(`Operador '${d.username}' creado con rol '${d.role}'.`, true);
+  loadOperators();
+}
+
+async function changeOpRole(username, role) {
+  const r = await fetch(`/api/operators/${encodeURIComponent(username)}`, {
+    method:"PATCH", headers: hdr(), body: JSON.stringify({ role })
+  });
+  if (r.ok) showOpsMsg(`Rol de '${username}' actualizado a '${role}'.`, true);
+  loadOperators();
+}
+
+async function toggleOpActive(username, is_active) {
+  const r = await fetch(`/api/operators/${encodeURIComponent(username)}`, {
+    method:"PATCH", headers: hdr(), body: JSON.stringify({ is_active })
+  });
+  if (r.ok) showOpsMsg(`Operador '${username}' ${is_active ? 'activado' : 'desactivado'}.`, true);
+  loadOperators();
+}
+
+async function resetOpPass(username) {
+  const np = prompt(`Nueva contraseña para '${username}' (mínimo 8 caracteres):`);
+  if (!np || np.length < 8) return;
+  const r = await fetch(`/api/operators/${encodeURIComponent(username)}`, {
+    method:"PATCH", headers: hdr(), body: JSON.stringify({ password: np })
+  });
+  if (r.ok) showOpsMsg(`Contraseña actualizada para '${username}'.`, true);
+}
+
+async function deleteOp(username) {
+  if (!confirm(`¿Eliminar al operador '${username}' del Sidecar?`)) return;
+  const r = await fetch(`/api/operators/${encodeURIComponent(username)}`, {
+    method:"DELETE", headers: hdr()
+  });
+  if (r.ok) showOpsMsg(`Operador '${username}' eliminado.`, true);
+  loadOperators();
+}
+
+async function initApp() {
+  const r = await fetch("/api/auth/me", { headers: hdr() });
+  if (!r.ok) return logout();
+  const me = await r.json();
+  ROLE = me.role || "admin";
+  OPERATOR = me.username || "";
+  document.getElementById("hdr-role-badge").textContent = `${OPERATOR} · rol: ${ROLE}`;
+  document.getElementById("nav-maint").classList.toggle("hidden", ROLE === "lectura");
+  document.getElementById("nav-ops").classList.toggle("hidden", ROLE !== "admin");
   document.getElementById("login-view").classList.add("hidden");
   document.getElementById("app-view").classList.remove("hidden");
   showTab("infra");
 }
+
 if (TOKEN) initApp();
 </script>
 </body>

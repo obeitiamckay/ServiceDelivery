@@ -298,7 +298,8 @@ id -u servicedelivery-sidecar &>/dev/null || useradd -r -m -d /opt/servicedelive
 usermod -aG servicedelivery servicedelivery-sidecar
 
 mkdir -p /opt/servicedelivery /opt/servicedelivery-sidecar \
-  /etc/servicedelivery/ssl /var/lib/servicedelivery/backups /var/log/servicedelivery
+  /etc/servicedelivery/ssl /var/lib/servicedelivery/backups \
+  /var/lib/servicedelivery-sidecar /var/log/servicedelivery
 chmod 755 /opt/servicedelivery /opt/servicedelivery-sidecar
 
 SRC_ROOT=""
@@ -734,6 +735,10 @@ ok "Unidades systemd, cron y sudoers validados e instalados."
 log "[9/10] Aplicando permisos, SELinux persistente y firewalld..."
 
 chown -R servicedelivery:servicedelivery /opt/servicedelivery /var/lib/servicedelivery /var/log/servicedelivery
+chmod 2775 /var/log/servicedelivery
+mkdir -p /var/lib/servicedelivery-sidecar
+chown -R servicedelivery-sidecar:servicedelivery-sidecar /var/lib/servicedelivery-sidecar
+chmod 750 /var/lib/servicedelivery-sidecar
 chown -R servicedelivery-sidecar:servicedelivery-sidecar /opt/servicedelivery-sidecar
 chmod 755 /opt/servicedelivery /opt/servicedelivery-sidecar
 chmod 755 /opt/servicedelivery/frontend
