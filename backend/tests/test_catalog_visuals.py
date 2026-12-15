@@ -62,7 +62,6 @@ def _bootstrap_catalog_and_admin(db):
         upn=f"admin-vis-{uuid.uuid4().hex[:6]}@mayszl.local",
         display_name="Admin Visuales",
         email=f"admin-vis-{uuid.uuid4().hex[:6]}@mayszl.local",
-        is_staff=True,
     )
     db.add(user)
     db.flush()
