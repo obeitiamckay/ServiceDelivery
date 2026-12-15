@@ -151,7 +151,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "printer",
         "label": "Impresoras y Zebra",
         "accent_color": "#0891b2",
-        "iconify_id": "fluent-color:print-24",
+        "iconify_id": "noto:printer",
         "keywords": [
             "impresora",
             "impresion",
@@ -168,7 +168,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "wifi",
         "label": "Redes y Wi-Fi",
         "accent_color": "#0284c7",
-        "iconify_id": "fluent-color:wifi-1-24",
+        "iconify_id": "fluent-color:wifi-24",
         "keywords": [
             "red",
             "redes",
@@ -206,7 +206,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "key",
         "label": "Accesos y Contraseñas",
         "accent_color": "#7c3aed",
-        "iconify_id": "fluent-color:key-multiple-24",
+        "iconify_id": "flat-color-icons:key",
         "keywords": [
             "acceso",
             "accesos",
@@ -245,7 +245,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "phone",
         "label": "Telefonía IP",
         "accent_color": "#0d9488",
-        "iconify_id": "fluent-color:call-24",
+        "iconify_id": "noto:telephone",
         "keywords": [
             "telefono",
             "telefonia",
@@ -280,7 +280,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "barcode",
         "label": "Bodega, PDT y Escáner",
         "accent_color": "#ea580c",
-        "iconify_id": "fluent-color:box-24",
+        "iconify_id": "flat-color-icons:package",
         "keywords": [
             "bodega",
             "pdt",
@@ -298,7 +298,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "monitor",
         "label": "Monitores y Salas",
         "accent_color": "#6366f1",
-        "iconify_id": "fluent-color:desktop-24",
+        "iconify_id": "noto:desktop-computer",
         "keywords": [
             "monitor",
             "pantalla",
@@ -335,7 +335,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "server",
         "label": "Servidores e Infraestructura",
         "accent_color": "#334155",
-        "iconify_id": "fluent-color:server-24",
+        "iconify_id": "flat-color-icons:data-configuration",
         "keywords": [
             "servidor",
             "servidores",
@@ -370,7 +370,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "folder",
         "label": "Carpetas y SharePoint",
         "accent_color": "#ca8a04",
-        "iconify_id": "fluent-color:folder-24",
+        "iconify_id": "flat-color-icons:folder",
         "keywords": [
             "carpeta",
             "carpetas",
@@ -404,7 +404,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "shopping",
         "label": "Compras y Suministros",
         "accent_color": "#16a34a",
-        "iconify_id": "fluent-color:shopping-bag-24",
+        "iconify_id": "noto:shopping-cart",
         "keywords": [
             "compra",
             "compras",
@@ -469,7 +469,7 @@ CURATED_VISUAL_PRESETS: list[dict[str, Any]] = [
         "icon_name": "truck",
         "label": "Despacho y Flota",
         "accent_color": "#d97706",
-        "iconify_id": "fluent-color:vehicle-truck-24",
+        "iconify_id": "noto:delivery-truck",
         "keywords": [
             "despacho",
             "transporte",
