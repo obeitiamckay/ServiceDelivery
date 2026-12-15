@@ -67,8 +67,9 @@ def _bootstrap_catalog_and_admin(db):
     )
     db.add(user)
     db.flush()
-    RbacService(db).seed_system_roles()
-    RbacService(db).assign_user_role(user_id=user.id, role_code="admin_global", catalog_id=None)
+    roles = RbacService(db).seed_system_roles()
+    admin_role = next(r for r in roles if r.code == "admin_global")
+    RbacService(db).assign_user_role(user_id=user.id, role_id=admin_role.id, catalog_id=None)
     db.commit()
     token = create_access_token(user_id=user.id, upn=user.upn)
     return catalog, {"Authorization": f"Bearer {token}"}
