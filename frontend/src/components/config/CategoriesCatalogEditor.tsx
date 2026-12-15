@@ -11,12 +11,18 @@ import {
   X,
 } from "lucide-react";
 import { apiFetch } from "../../lib/api";
+import { CatalogVisualTile, getCatalogPreset } from "../../lib/catalogIcons";
+import { CatalogVisualPicker, type CatalogVisualValue } from "../CatalogVisualPicker";
 
 interface PublishedServiceInfo {
   id: string;
   name: string;
   description: string | null;
   icon_name?: string;
+  image_media_id?: string | null;
+  image_url?: string | null;
+  visual_style?: "icon" | "banner";
+  accent_color?: string | null;
   requires_approval: boolean;
   approval_config?: { mode?: string };
   estimated_sla_label: string;
@@ -119,6 +125,13 @@ export function CategoriesCatalogEditor({
   const [pubDesc, setPubDesc] = useState("");
   const [pubApproval, setPubApproval] = useState(false);
   const [pubApprovalMode, setPubApprovalMode] = useState("manager_ad");
+  const [pubVisual, setPubVisual] = useState<CatalogVisualValue>({
+    icon_name: "laptop",
+    image_media_id: null,
+    image_url: null,
+    visual_style: "icon",
+    accent_color: "#4f46e5",
+  });
   const [pubBusy, setPubBusy] = useState(false);
 
   const loadAll = async () => {
@@ -227,11 +240,27 @@ export function CategoriesCatalogEditor({
   };
 
   const openPublishModal = (cat: CategoryItem) => {
+    const parentName = cat.parent_id
+      ? categories.find((p) => p.id === cat.parent_id)?.name
+      : undefined;
+    const preset = getCatalogPreset(
+      cat.published_service?.icon_name,
+      cat.published_service?.name || cat.name,
+      cat.name,
+      parentName
+    );
     setPublishCat(cat);
     setPubName(cat.published_service?.name || cat.name);
     setPubDesc(cat.published_service?.description || cat.description || "");
     setPubApproval(Boolean(cat.published_service?.requires_approval));
     setPubApprovalMode(cat.published_service?.approval_config?.mode || "manager_ad");
+    setPubVisual({
+      icon_name: cat.published_service?.icon_name || preset.icon_name,
+      image_media_id: cat.published_service?.image_media_id ?? null,
+      image_url: cat.published_service?.image_url ?? null,
+      visual_style: cat.published_service?.visual_style === "banner" ? "banner" : "icon",
+      accent_color: cat.published_service?.accent_color || preset.accent_color,
+    });
     setError(null);
     setMsg(null);
   };
@@ -250,6 +279,11 @@ export function CategoriesCatalogEditor({
           body: JSON.stringify({
             name: pubName.trim() || publishCat.name,
             description: pubDesc.trim() || null,
+            icon_name: pubVisual.icon_name || "laptop",
+            image_media_id: pubVisual.image_media_id,
+            clear_image: !pubVisual.image_media_id,
+            visual_style: pubVisual.visual_style,
+            accent_color: pubVisual.accent_color || null,
             requires_approval: pubApproval,
             approval_config: {
               mode: pubApprovalMode,
@@ -544,15 +578,35 @@ export function CategoriesCatalogEditor({
                 </td>
                 <td className="px-3 py-2.5">
                   {cat.published_service ? (
-                    <div className="space-y-0.5">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                        <Globe className="h-3 w-3" /> {cat.published_service.name}
-                      </span>
-                      {cat.published_service.requires_approval && (
-                        <div className="flex items-center gap-1 text-[10px] text-amber-700">
-                          <ShieldCheck className="h-3 w-3" /> Aprobación Manager
-                        </div>
+                    <div className="flex items-center gap-2">
+                      {cat.published_service.visual_style === "banner" &&
+                      cat.published_service.image_url ? (
+                        <img
+                          src={cat.published_service.image_url}
+                          alt={cat.published_service.name}
+                          className="h-7 w-10 shrink-0 rounded-md border border-slate-200 object-cover"
+                        />
+                      ) : (
+                        <CatalogVisualTile
+                          iconName={cat.published_service.icon_name}
+                          imageUrl={cat.published_service.image_url}
+                          accentColor={cat.published_service.accent_color}
+                          fallbackName={cat.published_service.name}
+                          categoryName={cat.name}
+                          parentCategoryName={parentName}
+                          size="sm"
+                        />
                       )}
+                      <div className="space-y-0.5">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          <Globe className="h-3 w-3" /> {cat.published_service.name}
+                        </span>
+                        {cat.published_service.requires_approval && (
+                          <div className="flex items-center gap-1 text-[10px] text-amber-700">
+                            <ShieldCheck className="h-3 w-3" /> Aprobación Manager
+                          </div>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     <span className="text-[11px] text-slate-400">No publicada</span>
@@ -680,7 +734,7 @@ export function CategoriesCatalogEditor({
       {/* Publish to Catalog Modal */}
       {publishCat && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-3xl border border-slate-200 bg-white p-6 shadow-xl">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <h4 className="text-sm font-bold text-slate-900">
@@ -735,13 +789,21 @@ export function CategoriesCatalogEditor({
                   Descripción clara en el portal
                 </label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={pubDesc}
                   onChange={(e) => setPubDesc(e.target.value)}
                   placeholder="Explica brevemente cuándo usar este servicio..."
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
+              <CatalogVisualPicker
+                value={pubVisual}
+                onChange={setPubVisual}
+                catalogId={catalogId}
+                token={token}
+                serviceNameHint={pubName}
+                categoryNameHint={publishCat.name}
+              />
               <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
                 <label className="flex cursor-pointer items-center gap-2 font-medium text-slate-800">
                   <input

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import io
 from datetime import datetime, timezone
 from typing import Any
 
@@ -265,22 +267,42 @@ def export_autoconfig(
             )
         )
         svc_name_by_id = {s.id: s.name for s in svc_rows}
-        services_data = [
-            {
-                "name": s.name,
-                "description": s.description,
-                "category_key": cat_key_by_id.get(s.category_id) if s.category_id else None,
-                "icon_name": s.icon_name,
-                "requires_approval": s.requires_approval,
-                "default_priority_code": s.default_priority_code,
-                "estimated_sla_label": s.estimated_sla_label,
-                "form_schema": list(s.form_schema or []),
-                "approval_config": dict(s.approval_config or {}),
-                "is_active": s.is_active,
-                "sort_order": s.sort_order,
-            }
-            for s in svc_rows
-        ]
+        from app.services.media_storage import MediaStorageService
+
+        media_storage = MediaStorageService(db)
+        services_data = []
+        for s in svc_rows:
+            image_blob = None
+            if s.image_media_id is not None:
+                try:
+                    meta = media_storage.get_metadata(s.image_media_id)
+                    if meta.size_bytes <= 512 * 1024:
+                        raw_bytes = b"".join(media_storage.iter_chunks(meta))
+                        image_blob = {
+                            "filename": meta.filename,
+                            "mime_type": meta.mime_type,
+                            "data_b64": base64.b64encode(raw_bytes).decode("ascii"),
+                        }
+                except Exception:
+                    image_blob = None
+            services_data.append(
+                {
+                    "name": s.name,
+                    "description": s.description,
+                    "category_key": cat_key_by_id.get(s.category_id) if s.category_id else None,
+                    "icon_name": s.icon_name,
+                    "visual_style": s.visual_style or "icon",
+                    "accent_color": s.accent_color,
+                    "image_media_blob": image_blob,
+                    "requires_approval": s.requires_approval,
+                    "default_priority_code": s.default_priority_code,
+                    "estimated_sla_label": s.estimated_sla_label,
+                    "form_schema": list(s.form_schema or []),
+                    "approval_config": dict(s.approval_config or {}),
+                    "is_active": s.is_active,
+                    "sort_order": s.sort_order,
+                }
+            )
 
         sla_policies_data = []
         for p in sla_rows:
@@ -876,6 +898,9 @@ def import_autoconfig(
             cat_by_key[tc_in.get("key") or tc_in["name"]] = existing_tc
 
         # Service Catalog Items
+        from app.services.media_storage import MediaStorageService
+
+        media_storage_in = MediaStorageService(db)
         svc_by_name: dict[str, ServiceCatalogItem] = {}
         for sv_in in c_in.get("service_catalog_items") or []:
             linked_cat = (
@@ -887,11 +912,27 @@ def import_autoconfig(
                     ServiceCatalogItem.name == sv_in["name"],
                 )
             )
+            restored_media_id = None
+            blob = sv_in.get("image_media_blob")
+            if isinstance(blob, dict) and blob.get("data_b64"):
+                try:
+                    raw = base64.b64decode(blob["data_b64"])
+                    media_obj = media_storage_in.store_stream(
+                        io.BytesIO(raw),
+                        filename=blob.get("filename") or "catalog_visual.png",
+                        mime_type=blob.get("mime_type") or "image/png",
+                        catalog_id=cat.id,
+                    )
+                    restored_media_id = media_obj.id
+                except Exception:
+                    restored_media_id = None
             sv_fields = {
                 "name": sv_in["name"],
                 "description": sv_in.get("description"),
                 "category_id": linked_cat.id if linked_cat else None,
                 "icon_name": sv_in.get("icon_name") or "laptop",
+                "visual_style": sv_in.get("visual_style") or "icon",
+                "accent_color": sv_in.get("accent_color"),
                 "requires_approval": bool(sv_in.get("requires_approval", False)),
                 "default_priority_code": sv_in.get("default_priority_code") or "media",
                 "estimated_sla_label": sv_in.get("estimated_sla_label") or "4 horas",
@@ -900,6 +941,8 @@ def import_autoconfig(
                 "is_active": bool(sv_in.get("is_active", True)),
                 "sort_order": int(sv_in.get("sort_order", 0)),
             }
+            if restored_media_id is not None:
+                sv_fields["image_media_id"] = restored_media_id
             if existing_sv is None:
                 existing_sv = ServiceCatalogItem(catalog_id=cat.id, **sv_fields)
                 db.add(existing_sv)

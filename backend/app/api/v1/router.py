@@ -258,12 +258,16 @@ def download_media(media_id: uuid.UUID, db: Session = Depends(get_db)) -> Stream
     except MediaNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
+    headers = {
+        "Content-Disposition": f'inline; filename="{media.filename}"',
+        "Content-Length": str(media.size_bytes),
+        "X-Content-SHA256": media.sha256,
+        "X-Content-Type-Options": "nosniff",
+    }
+    if (media.mime_type or "").startswith("image/"):
+        headers["Cache-Control"] = "public, max-age=86400"
     return StreamingResponse(
         storage.iter_chunks(media),
         media_type=media.mime_type,
-        headers={
-            "Content-Disposition": f'inline; filename="{media.filename}"',
-            "Content-Length": str(media.size_bytes),
-            "X-Content-SHA256": media.sha256,
-        },
+        headers=headers,
     )

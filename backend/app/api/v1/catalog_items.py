@@ -39,12 +39,26 @@ class CatalogItemCreate(BaseModel):
     name: str = Field(min_length=2, max_length=150)
     description: str | None = None
     icon_name: str = "laptop"
+    image_media_id: uuid.UUID | None = None
+    visual_style: Literal["icon", "banner"] = "icon"
+    accent_color: str | None = Field(default=None, max_length=16)
     requires_approval: bool = False
     default_priority_code: str = "media"
     estimated_sla_label: str = "4 horas"
     form_schema: list[dict[str, Any]] = Field(default_factory=list)
     approval_config: dict[str, Any] | None = None
     sort_order: int = 0
+
+
+class VisualImportRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=1024)
+    catalog_id: uuid.UUID | None = None
+    filename_hint: str | None = Field(default=None, max_length=64)
+
+
+class AutoAssignVisualsRequest(BaseModel):
+    download_iconify: bool = True
+    overwrite_existing: bool = False
 
 
 class ServiceRequestCreate(BaseModel):
@@ -135,6 +149,10 @@ def list_catalog_items(
                 "name": i.name,
                 "description": i.description,
                 "icon_name": i.icon_name,
+                "image_media_id": str(i.image_media_id) if i.image_media_id else None,
+                "image_url": f"/api/v1/media/{i.image_media_id}" if i.image_media_id else None,
+                "visual_style": i.visual_style or "icon",
+                "accent_color": i.accent_color,
                 "requires_approval": i.requires_approval,
                 "default_priority_code": cat.default_priority_code if cat else i.default_priority_code,
                 "estimated_sla_label": i.estimated_sla_label,
@@ -153,6 +171,18 @@ def create_catalog_item(
     current_user: User = Depends(require_permission("catalog.manage_params")),
 ) -> dict[str, Any]:
     data = payload.model_dump(exclude_none=True)
+    # Auto-suggest thematic icon & color if user kept defaults and provided no custom image
+    if (
+        data.get("icon_name", "laptop") == "laptop"
+        and not data.get("image_media_id")
+        and not data.get("accent_color")
+    ):
+        from app.services.catalog_visuals_service import suggest_visual_for_text
+
+        sugg = suggest_visual_for_text(data["name"], description=data.get("description"))
+        if sugg["matched"]:
+            data["icon_name"] = sugg["icon_name"]
+            data["accent_color"] = sugg["accent_color"]
     item = ServiceCatalogItem(catalog_id=catalog_id, **data)
     db.add(item)
     db.flush()
@@ -170,6 +200,11 @@ def create_catalog_item(
     return {
         "id": str(item.id),
         "name": item.name,
+        "icon_name": item.icon_name,
+        "image_media_id": str(item.image_media_id) if item.image_media_id else None,
+        "image_url": f"/api/v1/media/{item.image_media_id}" if item.image_media_id else None,
+        "visual_style": item.visual_style,
+        "accent_color": item.accent_color,
         "requires_approval": item.requires_approval,
         "approval_config": item.approval_config,
     }
@@ -179,6 +214,10 @@ class CatalogItemUpdate(BaseModel):
     category_id: uuid.UUID | None = None
     name: str | None = Field(default=None, min_length=2, max_length=150)
     description: str | None = None
+    icon_name: str | None = Field(default=None, max_length=64)
+    image_media_id: uuid.UUID | None = None
+    visual_style: Literal["icon", "banner"] | None = None
+    accent_color: str | None = Field(default=None, max_length=16)
     requires_approval: bool | None = None
     default_priority_code: str | None = None
     estimated_sla_label: str | None = None
@@ -223,11 +262,120 @@ def update_catalog_item(
         "category_id": str(item.category_id) if item.category_id else None,
         "name": item.name,
         "description": item.description,
+        "icon_name": item.icon_name,
+        "image_media_id": str(item.image_media_id) if item.image_media_id else None,
+        "image_url": f"/api/v1/media/{item.image_media_id}" if item.image_media_id else None,
+        "visual_style": item.visual_style or "icon",
+        "accent_color": item.accent_color,
         "requires_approval": item.requires_approval,
         "default_priority_code": item.default_priority_code,
         "estimated_sla_label": item.estimated_sla_label,
         "approval_config": item.approval_config,
     }
+
+
+@router.get("/catalog-visuals/presets")
+def get_catalog_visual_presets(
+    suggest_for: str | None = Query(default=None),
+    category_name: str | None = Query(default=None),
+) -> dict[str, Any]:
+    from app.services.catalog_visuals_service import (
+        CURATED_VISUAL_PRESETS,
+        suggest_visual_for_text,
+    )
+
+    suggestion = (
+        suggest_visual_for_text(suggest_for, category_name=category_name)
+        if suggest_for
+        else None
+    )
+    return {
+        "presets": [
+            {
+                "icon_name": p["icon_name"],
+                "label": p["label"],
+                "accent_color": p["accent_color"],
+                "iconify_id": p["iconify_id"],
+            }
+            for p in CURATED_VISUAL_PRESETS
+        ],
+        "suggestion": suggestion,
+    }
+
+
+@router.get("/catalog-visuals/search")
+def search_catalog_visuals(
+    q: str = Query(min_length=2, max_length=120),
+    source: Literal["iconify", "photos"] = Query(default="iconify"),
+    limit: int = Query(default=16, ge=4, le=32),
+    _: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    from app.services.catalog_visuals_service import search_public_visuals
+
+    try:
+        return search_public_visuals(q, source=source, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/catalog-visuals/import", status_code=status.HTTP_201_CREATED)
+def import_catalog_visual(
+    payload: VisualImportRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    from app.services.catalog_visuals_service import import_remote_visual
+
+    try:
+        result = import_remote_visual(
+            db,
+            url=payload.url,
+            catalog_id=payload.catalog_id,
+            filename_hint=payload.filename_hint,
+        )
+        db.commit()
+        return result
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudo importar la imagen desde la librería pública: {exc}",
+        ) from exc
+
+
+@router.post("/catalogs/{catalog_id}/items/auto-assign-visuals")
+def auto_assign_visuals_endpoint(
+    catalog_id: uuid.UUID,
+    payload: AutoAssignVisualsRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("catalog.manage_params")),
+) -> dict[str, Any]:
+    from app.services.catalog_visuals_service import auto_assign_catalog_visuals
+
+    summary = auto_assign_catalog_visuals(
+        db,
+        catalog_id=catalog_id,
+        download_iconify=payload.download_iconify,
+        overwrite_existing=payload.overwrite_existing,
+    )
+    ConfigAuditService(db).record(
+        section="categories_catalog",
+        entity_type="service_catalog_item",
+        entity_id=catalog_id,
+        catalog_id=catalog_id,
+        action="update",
+        actor=current_user,
+        after_value=summary,
+        summary=(
+            f"Auto-asignación visual en catálogo: {summary['updated_items']} servicios actualizados "
+            f"({summary['cached_iconify_svgs']} íconos cacheados localmente)"
+        ),
+    )
+    db.commit()
+    return summary
 
 
 @router.delete("/catalog-items/{item_id}")

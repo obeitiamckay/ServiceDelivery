@@ -814,6 +814,11 @@ class ServiceCatalogItem(Base):
     name: Mapped[str] = mapped_column(String(150), nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     icon_name: Mapped[str] = mapped_column(String(64), nullable=False, default="laptop")
+    image_media_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_objects.id", ondelete="SET NULL"), nullable=True
+    )
+    visual_style: Mapped[str] = mapped_column(String(24), nullable=False, default="icon")
+    accent_color: Mapped[str | None] = mapped_column(String(16), nullable=True)
     requires_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     default_priority_code: Mapped[str] = mapped_column(String(64), nullable=False, default="media")
     estimated_sla_label: Mapped[str] = mapped_column(String(64), nullable=False, default="4 horas")

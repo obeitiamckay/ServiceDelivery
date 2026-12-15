@@ -115,7 +115,11 @@ class CategoryUpdate(BaseModel):
 class PublishCategoryServiceRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=150)
     description: str | None = None
-    icon_name: str = "laptop"
+    icon_name: str | None = Field(default=None, max_length=64)
+    image_media_id: uuid.UUID | None = None
+    clear_image: bool = False
+    visual_style: Literal["icon", "banner"] | None = None
+    accent_color: str | None = Field(default=None, max_length=16)
     requires_approval: bool = False
     approval_config: dict[str, Any] | None = None
     unpublish: bool = False
@@ -595,6 +599,10 @@ def list_categories(catalog_id: uuid.UUID, db: Session = Depends(get_db)) -> lis
                         "name": pub.name,
                         "description": pub.description,
                         "icon_name": pub.icon_name,
+                        "image_media_id": str(pub.image_media_id) if pub.image_media_id else None,
+                        "image_url": f"/api/v1/media/{pub.image_media_id}" if pub.image_media_id else None,
+                        "visual_style": pub.visual_style or "icon",
+                        "accent_color": pub.accent_color,
                         "requires_approval": pub.requires_approval,
                         "approval_config": pub.approval_config,
                         "estimated_sla_label": pub.estimated_sla_label,
@@ -941,12 +949,35 @@ def publish_category_to_catalog(
     }
 
     if existing is None:
+        resolved_icon = payload.icon_name
+        resolved_accent = payload.accent_color
+        if not resolved_icon or (resolved_icon == "laptop" and not resolved_accent and not payload.image_media_id):
+            from app.services.catalog_visuals_service import suggest_visual_for_text
+
+            parent_cat = (
+                db.scalar(select(TicketCategory).where(TicketCategory.id == cat.parent_id))
+                if cat.parent_id
+                else None
+            )
+            sugg = suggest_visual_for_text(
+                friendly_name,
+                category_name=cat.name,
+                parent_category_name=parent_cat.name if parent_cat else None,
+                description=friendly_desc,
+            )
+            resolved_icon = resolved_icon or sugg["icon_name"]
+            if sugg["matched"] and resolved_icon == "laptop":
+                resolved_icon = sugg["icon_name"]
+            resolved_accent = resolved_accent or sugg["accent_color"]
         item = ServiceCatalogItem(
             catalog_id=catalog_id,
             category_id=cat.id,
             name=friendly_name,
             description=friendly_desc,
-            icon_name=payload.icon_name or "laptop",
+            icon_name=resolved_icon or "laptop",
+            image_media_id=None if payload.clear_image else payload.image_media_id,
+            visual_style=payload.visual_style or "icon",
+            accent_color=resolved_accent,
             requires_approval=payload.requires_approval,
             default_priority_code=cat.default_priority_code,
             estimated_sla_label=eff_label,
@@ -960,7 +991,16 @@ def publish_category_to_catalog(
         item = existing
         item.name = friendly_name
         item.description = friendly_desc
-        item.icon_name = payload.icon_name or item.icon_name
+        if payload.icon_name:
+            item.icon_name = payload.icon_name
+        if payload.clear_image:
+            item.image_media_id = None
+        elif payload.image_media_id is not None:
+            item.image_media_id = payload.image_media_id
+        if payload.visual_style:
+            item.visual_style = payload.visual_style
+        if payload.accent_color is not None:
+            item.accent_color = payload.accent_color or None
         item.requires_approval = payload.requires_approval
         item.default_priority_code = cat.default_priority_code
         item.estimated_sla_label = eff_label
@@ -1001,6 +1041,10 @@ def publish_category_to_catalog(
             "name": item.name,
             "description": item.description,
             "icon_name": item.icon_name,
+            "image_media_id": str(item.image_media_id) if item.image_media_id else None,
+            "image_url": f"/api/v1/media/{item.image_media_id}" if item.image_media_id else None,
+            "visual_style": item.visual_style or "icon",
+            "accent_color": item.accent_color,
             "requires_approval": item.requires_approval,
             "approval_config": item.approval_config,
             "default_priority_code": item.default_priority_code,
