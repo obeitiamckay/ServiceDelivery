@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import create_access_token
 from app.db.models import ServiceCatalog, ServiceCatalogItem, User
-from app.services.autoconfig_service import apply_autoconfig, export_autoconfig
+from app.services.autoconfig_service import export_autoconfig, import_autoconfig
 from app.services.catalog_visuals_service import (
     _sanitize_svg,
     suggest_visual_for_text,
@@ -164,7 +164,7 @@ def test_import_iconify_svg_cache_and_catalog_item_crud(
     item_row.image_media_id = None
     db_session.commit()
 
-    apply_autoconfig(db_session, exported)
+    import_autoconfig(db_session, exported)
     db_session.refresh(item_row)
     assert item_row.image_media_id is not None
     assert item_row.visual_style == "banner"
