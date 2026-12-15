@@ -283,7 +283,7 @@ def check_external_integrations(meta: dict[str, Any] | None) -> list[dict[str, A
                 }
             )
         proto = (ch.get("inbound_protocol") or "none").lower()
-        if proto == "m365_oauth":
+        if proto in ("m365_graph", "m365_oauth"):
             gp = _https_probe("https://graph.microsoft.com/v1.0/$metadata", timeout=3.0)
             checks.append(
                 {
@@ -345,13 +345,13 @@ def get_runtime_components(meta: dict[str, Any] | None) -> dict[str, Any]:
     git_branch = None
     try:
         p1 = subprocess.run(
-            ["git", "-C", settings.app_repo_dir, "rev-parse", "--short", "HEAD"],
+            ["git", "-c", f"safe.directory={settings.app_repo_dir}", "-C", settings.app_repo_dir, "rev-parse", "--short", "HEAD"],
             capture_output=True, text=True, timeout=3, shell=False, check=False,
         )
         if p1.returncode == 0:
             git_commit = p1.stdout.strip()
         p2 = subprocess.run(
-            ["git", "-C", settings.app_repo_dir, "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "-c", f"safe.directory={settings.app_repo_dir}", "-C", settings.app_repo_dir, "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True, text=True, timeout=3, shell=False, check=False,
         )
         if p2.returncode == 0:

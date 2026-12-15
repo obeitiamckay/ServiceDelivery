@@ -30,7 +30,7 @@ def _build_allowlist() -> dict[str, dict[str, Any]]:
             "label": "Ver estado de Git",
             "description": "Muestra rama, commit actual y si hay cambios pendientes en /opt/servicedelivery.",
             "dangerous": False,
-            "cmd": ["git", "-C", settings.app_repo_dir, "status", "-sb"],
+            "cmd": ["git", "-c", f"safe.directory={settings.app_repo_dir}", "-C", settings.app_repo_dir, "status", "-sb"],
         },
         "disk_backups": {
             "label": "Listar Respaldos de BD",
