@@ -525,7 +525,7 @@ export function CategoriesCatalogEditor({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {orderedRows.map(({ cat, isChild }) => (
+            {orderedRows.map(({ cat, isChild, parentName }) => (
               <tr
                 key={cat.id}
                 className={`transition hover:bg-slate-50/70 ${isChild ? "bg-white" : "bg-slate-50/40"}`}
